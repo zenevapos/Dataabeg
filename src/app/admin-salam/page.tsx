@@ -134,10 +134,19 @@ export default function AdminSalamPage() {
   const [syncingRef, setSyncingRef] = useState<string | null>(null);
 
   // Filters & Searches
+  const [analyticsRange, setAnalyticsRange] = useState<'today' | '7d' | '30d' | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [userSearchQuery, setUserSearchQuery] = useState('');
+  const [userSegmentFilter, setUserSegmentFilter] = useState<'all' | 'active_today' | 'active_7d' | 'funded' | 'new_today' | 'verified'>('all');
+  const [userSort, setUserSort] = useState<'newest' | 'balance_desc' | 'recent_activity'>('newest');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'SUCCESS' | 'PENDING' | 'FAILED'>('ALL');
   const [networkFilter, setNetworkFilter] = useState<string>('ALL');
+  const [orderDateFilter, setOrderDateFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
+  const [orderCategoryFilter, setOrderCategoryFilter] = useState<'all' | 'vtu' | 'funding'>('all');
+  const [orderPaymentFilter, setOrderPaymentFilter] = useState<'all' | 'WALLET' | 'PAYSTACK' | 'ADMIN_MANUAL'>('all');
+  const [paystackStatusFilter, setPaystackStatusFilter] = useState<'success' | 'all' | 'abandoned' | 'failed' | 'unsynced'>('success');
+  const [paystackDateFilter, setPaystackDateFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
+  const [paystackSearch, setPaystackSearch] = useState('');
 
   // Wallet Adjustment Modal
   const [selectedUserForAdjustment, setSelectedUserForAdjustment] = useState<UserProfile | null>(null);
@@ -856,31 +865,227 @@ export default function AdminSalamPage() {
       return a.name.localeCompare(b.name);
     });
 
-  // Filtered Orders
-  const filteredOrders = orders.filter((order) => {
-    const matchesSearch =
-      (order.phoneNumber && order.phoneNumber.includes(searchQuery)) ||
-      (order.phone && order.phone.includes(searchQuery)) ||
-      (order.reference && order.reference.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (order.planName && order.planName.toLowerCase().includes(searchQuery.toLowerCase()));
+  // Filtered Orders (with Date Range, Category & Payment Method)
+  const isWalletFundingOrder = (o: Transaction) =>
+    (o.serviceType as string) === 'wallet_funding' ||
+    o.network === 'Paystack' ||
+    o.network === 'Wallet' ||
+    o.paymentMethod === 'ADMIN_MANUAL' ||
+    String(o.reference || '').startsWith('FUND-') ||
+    String(o.reference || '').startsWith('ADJUST-');
 
-    const matchesStatus = statusFilter === 'ALL' || order.status === statusFilter;
-    const matchesNetwork = networkFilter === 'ALL' || order.networkName === networkFilter || order.network === networkFilter;
+  const getCutoffMs = (range: 'all' | 'today' | '7d' | '30d') => {
+    if (range === 'today') return todayStart;
+    if (range === '7d') return sevenDaysAgo;
+    if (range === '30d') return thirtyDaysAgo;
+    return 0;
+  };
 
-    return matchesSearch && matchesStatus && matchesNetwork;
+  // Period-scoped analytics metrics (VTU sales vs wallet deposits + signups)
+  const analyticsCutoff = getCutoffMs(analyticsRange);
+  const periodSuccessfulOrders = successfulOrders.filter((o) => {
+    if (!analyticsCutoff) return true;
+    const t = new Date(o.timestamp || o.createdAt || 0).getTime();
+    return t >= analyticsCutoff;
   });
+  const periodVtuOrders = periodSuccessfulOrders.filter((o) => !isWalletFundingOrder(o));
+  const periodFundingOrders = periodSuccessfulOrders.filter((o) => isWalletFundingOrder(o));
+  const periodVtuRevenue = periodVtuOrders.reduce((s, o) => s + (o.amountPaid || o.amount || 0), 0);
+  const periodVtuProfit = periodVtuOrders.reduce((s, o) => s + getOrderProfit(o), 0);
+  const periodWalletDeposits = periodFundingOrders.reduce((s, o) => s + (o.amountPaid || o.amount || 0), 0);
+  const periodNewSignups = usersList.filter((u) => {
+    if (!analyticsCutoff) return true;
+    const t = u.createdAt ? new Date(u.createdAt).getTime() : 0;
+    return t >= analyticsCutoff;
+  }).length;
 
-  // Filtered Users
-  const filteredUsers = usersList.filter((u) => {
-    const query = userSearchQuery.toLowerCase().trim();
-    if (!query) return true;
-    return (
-      (u.displayName && u.displayName.toLowerCase().includes(query)) ||
-      (u.email && u.email.toLowerCase().includes(query)) ||
-      (u.phoneNumber && u.phoneNumber.includes(query)) ||
-      (u.uid && u.uid.toLowerCase().includes(query))
+  // Active Today — exact people list (orders today, wallet funding today, signed up today, or active profile today)
+  const activeTodayDetails = usersList
+    .map((u) => {
+      const createdMs = u.createdAt ? new Date(u.createdAt).getTime() : 0;
+      const updatedMs = u.updatedAt ? new Date(u.updatedAt).getTime() : 0;
+      const userOrdersToday = orders.filter((o) => {
+        const t = new Date(o.timestamp || o.createdAt || 0).getTime();
+        if (t < todayStart) return false;
+        return (
+          (o.userId && o.userId === u.uid) ||
+          (o.userEmail && u.email && o.userEmail.toLowerCase() === u.email.toLowerCase())
+        );
+      });
+      const vtuToday = userOrdersToday.filter((o) => !isWalletFundingOrder(o));
+      const fundToday = userOrdersToday.filter((o) => isWalletFundingOrder(o));
+      const isNewToday = createdMs >= todayStart;
+      const isActiveToday = isNewToday || updatedMs >= todayStart || userOrdersToday.length > 0;
+      const lastActivityMs = Math.max(
+        createdMs,
+        updatedMs,
+        ...userOrdersToday.map((o) => new Date(o.timestamp || o.createdAt || 0).getTime())
+      );
+
+      let activityTag = 'Active Session';
+      if (vtuToday.length > 0) activityTag = `Bought ${vtuToday.length} ${vtuToday.length === 1 ? 'Bundle' : 'Bundles'}`;
+      else if (fundToday.length > 0) activityTag = 'Funded Wallet';
+      else if (isNewToday) activityTag = 'New Signup';
+
+      return {
+        user: u,
+        isActiveToday,
+        isActive7d: lastActivityMs >= sevenDaysAgo,
+        isNewToday,
+        ordersTodayCount: vtuToday.length,
+        spentToday: vtuToday.reduce((s, o) => s + (o.amountPaid || o.amount || 0), 0),
+        fundedToday: fundToday.reduce((s, o) => s + (o.amountPaid || o.amount || 0), 0),
+        activityTag,
+        lastActivityMs
+      };
+    })
+    .filter((entry) => entry.isActiveToday)
+    .sort((a, b) => b.lastActivityMs - a.lastActivityMs);
+
+  const activeTodayUidSet = new Set(activeTodayDetails.map((d) => d.user.uid));
+  const active7dUidSet = new Set(
+    usersList
+      .filter((u) => {
+        const createdMs = u.createdAt ? new Date(u.createdAt).getTime() : 0;
+        const updatedMs = u.updatedAt ? new Date(u.updatedAt).getTime() : 0;
+        if (createdMs >= sevenDaysAgo || updatedMs >= sevenDaysAgo) return true;
+        return orders.some((o) => {
+          const t = new Date(o.timestamp || o.createdAt || 0).getTime();
+          return t >= sevenDaysAgo && (o.userId === u.uid || (u.email && o.userEmail?.toLowerCase() === u.email.toLowerCase()));
+        });
+      })
+      .map((u) => u.uid)
+  );
+
+  // Conversion Funnel & Paystack Health
+  const fundedUsersCount = usersList.filter((u) => {
+    if ((u.walletBalance || 0) > 0) return true;
+    return successfulOrders.some(
+      (o) =>
+        isWalletFundingOrder(o) &&
+        (o.userId === u.uid || (u.email && o.userEmail?.toLowerCase() === u.email.toLowerCase()))
     );
+  }).length;
+  const vtuBuyerIds = new Set(
+    successfulOrders
+      .filter((o) => !isWalletFundingOrder(o))
+      .map((o) => o.userId || o.userEmail || o.phoneNumber || o.phone)
+      .filter(Boolean)
+  );
+
+  const paystackPaidTx = paystackTransactions.filter((t) => t.status === 'success');
+  const paystackAbandonedTx = paystackTransactions.filter((t) => t.status === 'abandoned');
+  const paystackFailedTx = paystackTransactions.filter((t) => t.status === 'failed');
+  const paystackUnsyncedPaidTx = paystackPaidTx.filter((t) => !orders.some((o) => o.reference === t.reference));
+  const paystackPaidVolume = paystackPaidTx.reduce((s, t) => s + Number(t.amount || 0), 0);
+  const paystackConversionRate =
+    paystackTransactions.length > 0
+      ? Math.round((paystackPaidTx.length / paystackTransactions.length) * 100)
+      : 0;
+
+  const filteredPaystackTransactions = paystackTransactions.filter((tx) => {
+    if (paystackStatusFilter === 'success' && tx.status !== 'success') return false;
+    if (paystackStatusFilter === 'abandoned' && tx.status !== 'abandoned') return false;
+    if (paystackStatusFilter === 'failed' && tx.status !== 'failed') return false;
+    if (paystackStatusFilter === 'unsynced') {
+      if (tx.status !== 'success' || orders.some((o) => o.reference === tx.reference)) return false;
+    }
+    const psCutoff = getCutoffMs(paystackDateFilter);
+    if (psCutoff) {
+      const txMs = new Date(tx.paid_at || tx.created_at || 0).getTime();
+      if (txMs < psCutoff) return false;
+    }
+    const q = paystackSearch.toLowerCase().trim();
+    if (q) {
+      const matches =
+        String(tx.reference || '').toLowerCase().includes(q) ||
+        String(tx.email || '').toLowerCase().includes(q) ||
+        String(tx.phone || '').toLowerCase().includes(q);
+      if (!matches) return false;
+    }
+    return true;
   });
+
+  // Top Selling Plans Leaderboard (ranked by real units sold, fallback by profit/unit)
+  const topSellingPlans = [...enrichedPlans]
+    .sort((a, b) => (b.unitsSold - a.unitsSold) || (b.profitPerUnit - a.profitPerUnit))
+    .slice(0, 6);
+
+  const filteredOrders = orders.filter((order) => {
+    const q = searchQuery.toLowerCase().trim();
+    const matchesSearch =
+      !q ||
+      (order.phoneNumber && order.phoneNumber.toLowerCase().includes(q)) ||
+      (order.phone && order.phone.toLowerCase().includes(q)) ||
+      (order.userEmail && order.userEmail.toLowerCase().includes(q)) ||
+      (order.reference && order.reference.toLowerCase().includes(q)) ||
+      (order.planName && order.planName.toLowerCase().includes(q));
+
+    const normStatus = String(order.status || '').toUpperCase();
+    const matchesStatus =
+      statusFilter === 'ALL' ||
+      (statusFilter === 'SUCCESS' && (normStatus === 'SUCCESS' || normStatus === 'SUCCESSFUL')) ||
+      normStatus === statusFilter;
+
+    const matchesNetwork =
+      networkFilter === 'ALL' ||
+      (order.networkName || '').toUpperCase().includes(networkFilter) ||
+      (order.network || '').toUpperCase().includes(networkFilter);
+
+    const orderCutoff = getCutoffMs(orderDateFilter);
+    const matchesDate = !orderCutoff || new Date(order.timestamp || order.createdAt || 0).getTime() >= orderCutoff;
+
+    const isFunding = isWalletFundingOrder(order);
+    const matchesCategory =
+      orderCategoryFilter === 'all' ||
+      (orderCategoryFilter === 'funding' && isFunding) ||
+      (orderCategoryFilter === 'vtu' && !isFunding);
+
+    const matchesPayment =
+      orderPaymentFilter === 'all' ||
+      String(order.paymentMethod || 'WALLET').toUpperCase() === orderPaymentFilter;
+
+    return matchesSearch && matchesStatus && matchesNetwork && matchesDate && matchesCategory && matchesPayment;
+  });
+
+  // Filtered & Sorted Users
+  const filteredUsers = usersList
+    .filter((u) => {
+      if (userSegmentFilter === 'active_today' && !activeTodayUidSet.has(u.uid)) return false;
+      if (userSegmentFilter === 'active_7d' && !active7dUidSet.has(u.uid)) return false;
+      if (userSegmentFilter === 'funded' && (u.walletBalance || 0) <= 0) return false;
+      if (userSegmentFilter === 'new_today') {
+        const createdMs = u.createdAt ? new Date(u.createdAt).getTime() : 0;
+        if (createdMs < todayStart) return false;
+      }
+      if (userSegmentFilter === 'verified' && !u.phoneVerified) return false;
+
+      const query = userSearchQuery.toLowerCase().trim();
+      if (!query) return true;
+      return (
+        (u.displayName && u.displayName.toLowerCase().includes(query)) ||
+        (u.email && u.email.toLowerCase().includes(query)) ||
+        (u.phoneNumber && u.phoneNumber.includes(query)) ||
+        (u.uid && u.uid.toLowerCase().includes(query))
+      );
+    })
+    .sort((a, b) => {
+      if (userSort === 'balance_desc') return (b.walletBalance || 0) - (a.walletBalance || 0);
+      if (userSort === 'recent_activity') {
+        const aTime = Math.max(
+          a.updatedAt ? new Date(a.updatedAt).getTime() : 0,
+          a.createdAt ? new Date(a.createdAt).getTime() : 0
+        );
+        const bTime = Math.max(
+          b.updatedAt ? new Date(b.updatedAt).getTime() : 0,
+          b.createdAt ? new Date(b.createdAt).getTime() : 0
+        );
+        return bTime - aTime;
+      }
+      const aCreated = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const bCreated = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return bCreated - aCreated;
+    });
 
   // Support Chat Derived State
   const totalUnreadAdminCount = supportConversations.reduce((acc, c) => acc + (c.unreadAdmin || 0), 0);
@@ -1333,6 +1538,256 @@ export default function AdminSalamPage() {
         {/* ================= TAB 0: BUSINESS & CUSTOMER INSIGHTS ================= */}
         {activeTab === 'analytics' && (
           <div className="space-y-6">
+            {/* Period Filter & Live Pulse Bar */}
+            <div className="bg-white rounded-xl border border-slate-200/70 p-4 sm:p-5 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-[#4f46e5]" />
+                  <h3 className="font-extrabold text-slate-900 text-sm">Executive Period Breakdown</h3>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-[#4f46e5]">
+                    VTU Sales vs Deposits
+                  </span>
+                </div>
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 self-start sm:self-auto">
+                  {(
+                    [
+                      { id: 'today', label: 'Today' },
+                      { id: '7d', label: '7 Days' },
+                      { id: '30d', label: '30 Days' },
+                      { id: 'all', label: 'All Time' }
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAnalyticsRange(opt.id)}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                        analyticsRange === opt.id
+                          ? 'bg-white text-[#4f46e5] shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-100">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Data &amp; VTU Sales</div>
+                  <div className="text-lg font-black text-slate-900 font-space mt-1">{formatCurrency(periodVtuRevenue)}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">{periodVtuOrders.length} completed VTU orders</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-100">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Net VTU Profit</div>
+                  <div className="text-lg font-black text-emerald-700 font-space mt-1">+{formatCurrency(periodVtuProfit)}</div>
+                  <div className="text-[11px] text-emerald-700/80 mt-0.5">
+                    {periodVtuRevenue > 0 ? `${Math.round((periodVtuProfit / periodVtuRevenue) * 1000) / 10}% real margin` : '0% margin'}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-indigo-50/50 border border-indigo-100">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700">Wallet Deposits</div>
+                  <div className="text-lg font-black text-[#4f46e5] font-space mt-1">{formatCurrency(periodWalletDeposits)}</div>
+                  <div className="text-[11px] text-indigo-700/80 mt-0.5">{periodFundingOrders.length} top-up credits</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-100">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700">New Signups</div>
+                  <div className="text-lg font-black text-slate-900 font-space mt-1">{periodNewSignups} users</div>
+                  <div className="text-[11px] text-amber-800/80 mt-0.5">{activeTodayDetails.length} active today</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Active Today — Who's Online, Funding & Buying */}
+            <div className="bg-white rounded-xl border border-emerald-200/80 p-5 sm:p-6 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div>
+                  <h3 className="font-extrabold text-slate-900 text-sm flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                    <span>Users Active Today ({activeTodayDetails.length})</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Customers who signed up, funded their wallet, bought data, or interacted with DataAbeg today.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserSegmentFilter('active_today');
+                    setActiveTab('users');
+                  }}
+                  className="text-xs font-bold text-[#4f46e5] hover:text-indigo-700 inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto"
+                >
+                  <span>Filter in Users Directory</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {activeTodayDetails.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  No customer activity recorded yet today. New signups, wallet top-ups, and bundle purchases appear here live.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {activeTodayDetails.slice(0, 9).map((entry) => (
+                    <div
+                      key={entry.user.uid}
+                      className="p-3.5 rounded-xl border border-slate-200/80 bg-slate-50/50 hover:border-indigo-200 transition-all flex flex-col justify-between gap-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-xs text-slate-900 truncate">
+                            {entry.user.displayName || 'Customer'}
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono truncate">
+                            {entry.user.email || entry.user.phoneNumber || entry.user.uid}
+                          </div>
+                        </div>
+                        <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          {entry.activityTag}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] pt-2 border-t border-slate-200/60">
+                        <div>
+                          <span className="text-slate-400">Wallet: </span>
+                          <strong className="text-slate-900 font-space">
+                            ₦{(entry.user.walletBalance || 0).toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                          </strong>
+                          {entry.spentToday > 0 && (
+                            <span className="ml-2 text-emerald-600 font-bold">
+                              • Spent {formatCurrency(entry.spentToday)}
+                            </span>
+                          )}
+                        </div>
+                        {isEmailAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              startImpersonation(entry.user);
+                              router.push('/dashboard');
+                            }}
+                            className="text-[10px] font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>View</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Conversion Funnel & Top Selling Plans */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-white rounded-xl border border-slate-200/60 p-6 shadow-2xs space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <Filter className="w-4 h-4 text-[#4f46e5]" />
+                    <h3 className="font-extrabold text-slate-900 text-sm">Customer Conversion &amp; Paystack Health</h3>
+                  </div>
+                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                    {paystackConversionRate}% Checkout Conv.
+                  </span>
+                </div>
+
+                <div className="space-y-3 text-xs">
+                  {[
+                    { label: '1. Registered Accounts', count: usersList.length, pct: 100, color: 'bg-slate-400' },
+                    {
+                      label: '2. Funded Wallet / Deposited',
+                      count: fundedUsersCount,
+                      pct: usersList.length > 0 ? Math.round((fundedUsersCount / usersList.length) * 100) : 0,
+                      color: 'bg-[#4f46e5]'
+                    },
+                    {
+                      label: '3. Purchased Data / VTU',
+                      count: vtuBuyerIds.size,
+                      pct: usersList.length > 0 ? Math.round((vtuBuyerIds.size / usersList.length) * 100) : 0,
+                      color: 'bg-indigo-500'
+                    },
+                    {
+                      label: '4. Repeat Buyers (2+ Orders)',
+                      count: repeatBuyersCount,
+                      pct: usersList.length > 0 ? Math.round((repeatBuyersCount / usersList.length) * 100) : 0,
+                      color: 'bg-emerald-500'
+                    }
+                  ].map((step) => (
+                    <div key={step.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-slate-700">{step.label}</span>
+                        <span className="font-bold text-slate-900 font-space">
+                          {step.count} users ({step.pct}%)
+                        </span>
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div className={`h-full ${step.color} rounded-full`} style={{ width: `${Math.max(step.pct, step.count > 0 ? 8 : 2)}%` }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-100 text-center">
+                  <div className="p-2.5 rounded-xl bg-emerald-50/70">
+                    <div className="text-[10px] font-bold text-emerald-700 uppercase">Paid Paystack</div>
+                    <div className="text-sm font-black text-emerald-800 font-space mt-0.5">{paystackPaidTx.length}</div>
+                    <div className="text-[10px] text-emerald-700/80">{formatCurrency(paystackPaidVolume)}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-amber-50/70">
+                    <div className="text-[10px] font-bold text-amber-700 uppercase">Abandoned</div>
+                    <div className="text-sm font-black text-amber-800 font-space mt-0.5">{paystackAbandonedTx.length}</div>
+                    <div className="text-[10px] text-amber-700/80">Dropped at bank</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-rose-50/70">
+                    <div className="text-[10px] font-bold text-rose-700 uppercase">Failed</div>
+                    <div className="text-sm font-black text-rose-800 font-space mt-0.5">{paystackFailedTx.length}</div>
+                    <div className="text-[10px] text-rose-700/80">Declined</div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200/60 p-6 shadow-2xs space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <Zap className="w-4 h-4 text-amber-500" />
+                    <h3 className="font-extrabold text-slate-900 text-sm">Top Data Plans &amp; Profit Per Bundle</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('pricing')}
+                    className="text-[11px] font-bold text-[#4f46e5] hover:underline cursor-pointer"
+                  >
+                    Full Matrix →
+                  </button>
+                </div>
+
+                <div className="divide-y divide-slate-100">
+                  {topSellingPlans.map((p) => (
+                    <div key={p.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <NetworkLogo network={p.networkName} size={22} roundedClassName="rounded-md" />
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 truncate">{p.name}</div>
+                          <div className="text-[10px] text-slate-400">
+                            Cost ₦{p.costPrice} → Sell ₦{p.sellingPrice} ({p.validity})
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="font-black text-emerald-600 font-space">+₦{p.profitPerUnit}/sale</div>
+                        <div className="text-[10px] text-slate-500">
+                          {p.unitsSold} sold • {p.marginPercent}% margin
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
             {/* Row 1: Core Performance Pillars (Clean, open & unboxed) */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* Card 1: Customer Activity & Return Loyalty */}
@@ -1804,15 +2259,15 @@ export default function AdminSalamPage() {
             <div className="bg-white rounded-xl border border-indigo-200/80 shadow-2xs p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                  <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2 flex-wrap">
                     <CreditCard className="w-4 h-4 text-[#4f46e5]" />
-                    <span>Live Paystack Payments ({paystackTransactions.length})</span>
+                    <span>Live Paystack Payments ({filteredPaystackTransactions.length} shown / {paystackTransactions.length} total)</span>
                     <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
                       Direct from Paystack API
                     </span>
                   </h3>
                   <p className="text-[11px] text-slate-500 mt-0.5">
-                    Shows every real Paystack transaction even if it has not synced to Firestore yet.
+                    Filtered to <strong>Paid Only</strong> by default so abandoned checkout attempts stay out of your way.
                   </p>
                 </div>
                 <button
@@ -1823,6 +2278,57 @@ export default function AdminSalamPage() {
                   <RefreshCw className={`w-3.5 h-3.5 ${isLoadingPaystack ? 'animate-spin' : ''}`} />
                   <span>Refresh Paystack</span>
                 </button>
+              </div>
+
+              {/* Paystack Status & Date Filters */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'success', label: `Paid Only (${paystackPaidTx.length})`, activeCls: 'bg-emerald-600 text-white border-emerald-600' },
+                      { id: 'unsynced', label: `Needs Sync (${paystackUnsyncedPaidTx.length})`, activeCls: 'bg-rose-600 text-white border-rose-600' },
+                      { id: 'all', label: `All (${paystackTransactions.length})`, activeCls: 'bg-[#4f46e5] text-white border-[#4f46e5]' },
+                      { id: 'abandoned', label: `Abandoned (${paystackAbandonedTx.length})`, activeCls: 'bg-amber-500 text-white border-amber-500' },
+                      { id: 'failed', label: `Failed (${paystackFailedTx.length})`, activeCls: 'bg-slate-800 text-white border-slate-800' }
+                    ] as const
+                  ).map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setPaystackStatusFilter(pill.id)}
+                      className={`px-3 py-1.5 rounded-full text-[11px] font-bold border transition-all cursor-pointer ${
+                        paystackStatusFilter === pill.id
+                          ? pill.activeCls
+                          : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={paystackSearch}
+                      onChange={(e) => setPaystackSearch(e.target.value)}
+                      placeholder="Email, phone, ref..."
+                      className="pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 text-xs outline-none focus:border-[#4f46e5] w-44"
+                    />
+                  </div>
+                  <select
+                    value={paystackDateFilter}
+                    onChange={(e) => setPaystackDateFilter(e.target.value as any)}
+                    className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 outline-none"
+                  >
+                    <option value="all">All Dates</option>
+                    <option value="today">Today</option>
+                    <option value="7d">Last 7 Days</option>
+                    <option value="30d">Last 30 Days</option>
+                  </select>
+                </div>
               </div>
 
               {paystackError && (
@@ -1846,14 +2352,16 @@ export default function AdminSalamPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {paystackTransactions.length === 0 ? (
+                    {filteredPaystackTransactions.length === 0 ? (
                       <tr>
                         <td colSpan={8} className="px-4 py-6 text-center text-slate-400">
-                          {isLoadingPaystack ? 'Loading live Paystack transactions...' : 'No Paystack transactions found.'}
+                          {isLoadingPaystack
+                            ? 'Loading live Paystack transactions...'
+                            : `No ${paystackStatusFilter === 'all' ? '' : paystackStatusFilter + ' '}Paystack transactions match your filter.`}
                         </td>
                       </tr>
                     ) : (
-                      paystackTransactions.map((tx) => {
+                      filteredPaystackTransactions.map((tx) => {
                         const syncedInFirestore = orders.some((o) => o.reference === tx.reference);
                         return (
                           <tr key={tx.reference} className="hover:bg-slate-50/70">
@@ -1907,20 +2415,52 @@ export default function AdminSalamPage() {
               </div>
             </div>
 
-          <div className="bg-white rounded-xl border border-slate-200/60 shadow-2xs p-6 space-y-6">
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-              <div className="relative w-full sm:w-80">
+          <div className="bg-white rounded-xl border border-slate-200/60 shadow-2xs p-6 space-y-5">
+            <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+              <div className="relative w-full lg:w-72">
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search phone or reference..."
+                  placeholder="Search phone, email, plan, ref..."
                   className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-[#4f46e5] font-space"
                 />
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={orderCategoryFilter}
+                  onChange={(e) => setOrderCategoryFilter(e.target.value as any)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 outline-none"
+                >
+                  <option value="all">All Types</option>
+                  <option value="vtu">Data &amp; VTU Sales</option>
+                  <option value="funding">Wallet Deposits</option>
+                </select>
+
+                <select
+                  value={orderDateFilter}
+                  onChange={(e) => setOrderDateFilter(e.target.value as any)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 outline-none"
+                >
+                  <option value="all">All Dates</option>
+                  <option value="today">Today</option>
+                  <option value="7d">Last 7 Days</option>
+                  <option value="30d">Last 30 Days</option>
+                </select>
+
+                <select
+                  value={orderPaymentFilter}
+                  onChange={(e) => setOrderPaymentFilter(e.target.value as any)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 outline-none"
+                >
+                  <option value="all">All Payments</option>
+                  <option value="WALLET">Wallet</option>
+                  <option value="PAYSTACK">Paystack</option>
+                  <option value="ADMIN_MANUAL">Admin Manual</option>
+                </select>
+
                 <select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value as any)}
@@ -1952,6 +2492,28 @@ export default function AdminSalamPage() {
                   <RefreshCw className={`w-4 h-4 ${isLoadingOrders ? 'animate-spin' : ''}`} />
                 </button>
               </div>
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] text-slate-500">
+              <span>
+                Showing <strong className="text-slate-900">{filteredOrders.length}</strong> of {orders.length} records
+              </span>
+              {(orderCategoryFilter !== 'all' || orderDateFilter !== 'all' || orderPaymentFilter !== 'all' || statusFilter !== 'ALL' || networkFilter !== 'ALL' || searchQuery) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderCategoryFilter('all');
+                    setOrderDateFilter('all');
+                    setOrderPaymentFilter('all');
+                    setStatusFilter('ALL');
+                    setNetworkFilter('ALL');
+                    setSearchQuery('');
+                  }}
+                  className="text-[#4f46e5] font-bold hover:underline cursor-pointer"
+                >
+                  Reset Filters
+                </button>
+              )}
             </div>
 
             {/* Orders Table */}
@@ -2050,23 +2612,63 @@ export default function AdminSalamPage() {
 
         {/* ================= TAB 2: USERS DIRECTORY & WALLET ADJUSTER ================= */}
         {activeTab === 'users' && (
-          <div className="bg-white rounded-xl border border-slate-200/60 shadow-2xs p-6 space-y-6">
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="bg-white rounded-xl border border-slate-200/60 shadow-2xs p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Registered Customers &amp; Wallets</h2>
-                <p className="text-xs text-slate-500">View user balances, verified phones, and execute instant wallet credit/debit.</p>
+                <h2 className="text-base font-bold text-slate-900">
+                  Registered Customers &amp; Wallets ({filteredUsers.length} shown / {usersList.length})
+                </h2>
+                <p className="text-xs text-slate-500">Filter by active users, funded wallets, or verified phones — and impersonate or credit/debit instantly.</p>
               </div>
 
-              <div className="relative w-full sm:w-72">
-                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={userSearchQuery}
-                  onChange={(e) => setUserSearchQuery(e.target.value)}
-                  placeholder="Search name, email, phone..."
-                  className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-[#4f46e5]"
-                />
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <div className="relative flex-1 sm:w-64">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={userSearchQuery}
+                    onChange={(e) => setUserSearchQuery(e.target.value)}
+                    placeholder="Search name, email, phone..."
+                    className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-[#4f46e5]"
+                  />
+                </div>
+                <select
+                  value={userSort}
+                  onChange={(e) => setUserSort(e.target.value as any)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 outline-none"
+                >
+                  <option value="newest">Sort: Newest Joined</option>
+                  <option value="balance_desc">Sort: Highest Wallet</option>
+                  <option value="recent_activity">Sort: Most Recent Activity</option>
+                </select>
               </div>
+            </div>
+
+            {/* Segment Filter Pills */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `All Users (${usersList.length})` },
+                  { id: 'active_today', label: `Active Today (${activeTodayUidSet.size})` },
+                  { id: 'active_7d', label: `Active 7D (${active7dUidSet.size})` },
+                  { id: 'funded', label: `Funded > ₦0 (${usersList.filter((u) => (u.walletBalance || 0) > 0).length})` },
+                  { id: 'new_today', label: `Joined Today (${usersList.filter((u) => u.createdAt && new Date(u.createdAt).getTime() >= todayStart).length})` },
+                  { id: 'verified', label: `Verified Phone (${usersList.filter((u) => u.phoneVerified).length})` }
+                ] as const
+              ).map((seg) => (
+                <button
+                  key={seg.id}
+                  type="button"
+                  onClick={() => setUserSegmentFilter(seg.id)}
+                  className={`px-3 py-1.5 rounded-full text-[11px] font-bold border transition-all cursor-pointer ${
+                    userSegmentFilter === seg.id
+                      ? 'bg-[#4f46e5] text-white border-[#4f46e5]'
+                      : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  {seg.label}
+                </button>
+              ))}
             </div>
 
             {/* Users Table */}
@@ -2087,7 +2689,15 @@ export default function AdminSalamPage() {
                     filteredUsers.map((u) => (
                       <tr key={u.uid} className="hover:bg-slate-50/70 transition-colors">
                         <td className="px-4 py-3">
-                          <p className="font-bold text-slate-900">{u.displayName || 'Customer'}</p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="font-bold text-slate-900">{u.displayName || 'Customer'}</p>
+                            {activeTodayUidSet.has(u.uid) && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                Active Today
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-slate-400 font-mono">{u.email || u.uid}</p>
                         </td>
                         <td className="px-4 py-3 font-semibold text-slate-800 font-space font-mono">

@@ -7,6 +7,7 @@ import SupportChatWidget from '@/components/SupportChatWidget';
 import PwaInstallPrompt from '@/components/PwaInstallPrompt';
 import PaystackReturnVerifier from '@/components/PaystackReturnVerifier';
 import ImpersonationBanner from '@/components/ImpersonationBanner';
+import AwoofPromoPopup from '@/components/AwoofPromoPopup';
 
 const spaceGrotesk = localFont({
   src: '../../public/fonts/space-grotesk.woff2',
@@ -119,6 +120,7 @@ export default function RootLayout({
         <AuthProvider>
           <ImpersonationBanner />
           <PaystackReturnVerifier />
+          <AwoofPromoPopup />
           {children}
           <SupportChatWidget />
           <PwaInstallPrompt />
