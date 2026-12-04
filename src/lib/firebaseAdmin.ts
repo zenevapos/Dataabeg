@@ -322,3 +322,153 @@ export async function adminAtomicWalletDelta(
 
   return { ok: false, error: 'Wallet is busy processing another transaction. Please try again in a moment.' };
 }
+
+/**
+ * List documents from a Firestore root collection via Admin REST API
+ */
+export async function adminListCollection(
+  collectionPath: string,
+  pageSize = 300
+): Promise<Array<Record<string, any> & { _id: string }>> {
+  const auth = await getAdminAccessToken();
+  if (!auth) return [];
+  const url = `https://firestore.googleapis.com/v1/projects/${auth.projectId}/databases/(default)/documents/${collectionPath}?pageSize=${pageSize}`;
+  try {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${auth.token}` },
+      cache: 'no-store'
+    });
+    if (!res.ok) return [];
+    const json = await res.json();
+    return (json.documents || [])
+      .map((docJson: any) => {
+        const decoded = fromFirestoreDoc(docJson);
+        if (!decoded) return null;
+        return {
+          ...decoded,
+          _id: String(docJson.name || '').split('/').pop() || ''
+        };
+      })
+      .filter(Boolean);
+  } catch (err) {
+    console.error(`Admin Firestore LIST ${collectionPath} failed:`, err);
+    return [];
+  }
+}
+
+/**
+ * Delete a Firestore document via Admin REST API
+ */
+export async function adminDeleteDoc(collectionPath: string, docId: string): Promise<boolean> {
+  const auth = await getAdminAccessToken();
+  if (!auth) return false;
+  const url = `https://firestore.googleapis.com/v1/projects/${auth.projectId}/databases/(default)/documents/${collectionPath}/${encodeURIComponent(docId)}`;
+  try {
+    const res = await fetch(url, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${auth.token}` },
+      cache: 'no-store'
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Send a native push notification to a single FCM device token via Firebase Cloud Messaging HTTP v1 API.
+ * Uses the existing zero-dependency Google OAuth2 Service Account token.
+ */
+export async function adminSendFcmMessage(params: {
+  token: string;
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+}): Promise<{ ok: boolean; unregistered?: boolean; error?: string }> {
+  const auth = await getAdminAccessToken();
+  if (!auth) {
+    return { ok: false, error: 'Firebase Admin Service Account not configured.' };
+  }
+
+  const targetPath = params.url || '/dashboard/data';
+  const fullLink = targetPath.startsWith('http')
+    ? targetPath
+    : `https://dataabeg.vercel.app${targetPath.startsWith('/') ? '' : '/'}${targetPath}`;
+
+  try {
+    const res = await fetch(
+      `https://fcm.googleapis.com/v1/projects/${auth.projectId}/messages:send`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${auth.token}`
+        },
+        body: JSON.stringify({
+          message: {
+            token: params.token,
+            notification: {
+              title: params.title,
+              body: params.body
+            },
+            data: {
+              title: params.title,
+              body: params.body,
+              url: targetPath,
+              tag: params.tag || 'dataabeg-broadcast'
+            },
+            webpush: {
+              headers: {
+                Urgency: 'high'
+              },
+              notification: {
+                title: params.title,
+                body: params.body,
+                icon: 'https://dataabeg.vercel.app/playstore-icon-512.png',
+                badge: 'https://dataabeg.vercel.app/playstore-icon-512.png',
+                tag: params.tag || 'dataabeg-broadcast'
+              },
+              fcm_options: {
+                link: fullLink
+              }
+            },
+            android: {
+              priority: 'HIGH',
+              notification: {
+                channel_id: 'dataabeg_deals',
+                sound: 'default',
+                title: params.title,
+                body: params.body
+              }
+            }
+          }
+        }),
+        cache: 'no-store'
+      }
+    );
+
+    if (res.ok) {
+      return { ok: true };
+    }
+
+    const errText = await res.text().catch(() => '');
+    const lower = errText.toLowerCase();
+    const unregistered =
+      res.status === 404 ||
+      lower.includes('unregistered') ||
+      lower.includes('registration-token-not-registered') ||
+      lower.includes('invalid argument');
+
+    return {
+      ok: false,
+      unregistered,
+      error: errText.slice(0, 200) || `FCM HTTP ${res.status}`
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'FCM network error'
+    };
+  }
+}

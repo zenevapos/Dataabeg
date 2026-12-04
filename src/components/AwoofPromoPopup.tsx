@@ -148,7 +148,7 @@ export default function AwoofPromoPopup() {
           <div className="flex items-center gap-2 text-[11px] text-slate-600 bg-emerald-50/70 border border-emerald-200/70 rounded-xl px-3.5 py-2.5">
             <Zap className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>
-              Also live: <strong className="text-slate-900">1GB 30-Day (₦430)</strong> works even on MTN loan lines!
+              Also live: <strong className="text-slate-900">Airtel 1GB Daily (₦320)</strong>, <strong className="text-slate-900">MTN 4GB 2-Day (₦1,100)</strong> &amp; <strong className="text-slate-900">1GB 30-Day Loan-Line (₦430)</strong>!
             </span>
           </div>
 

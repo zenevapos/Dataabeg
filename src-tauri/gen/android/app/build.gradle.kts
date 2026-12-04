@@ -22,10 +22,10 @@ android {
         applicationId = "com.dataabeg.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = (tauriProperties.getProperty("tauri.android.versionCode", "1000003").toIntOrNull() ?: 1000003).let {
-            if (it <= 1000002) 1000003 else it
+        versionCode = (tauriProperties.getProperty("tauri.android.versionCode", "1000004").toIntOrNull() ?: 1000004).let {
+            if (it <= 1000003) 1000004 else it
         }
-        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0.3")
+        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0.4")
     }
     signingConfigs {
         create("release") {

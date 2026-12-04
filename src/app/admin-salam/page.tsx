@@ -81,6 +81,7 @@ import {
 } from '@/lib/firebaseDb';
 import { formatCurrency } from '@/lib/utils';
 import NetworkLogo from '@/components/NetworkLogo';
+import { enableNativeNotifications, showNativeNotification } from '@/lib/notifications';
 
 export default function AdminSalamPage() {
   const router = useRouter();
@@ -160,6 +161,23 @@ export default function AdminSalamPage() {
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
 
+  // Native Push Notification Blast State
+  const [pushTitle, setPushTitle] = useState('🔥 NEW MTN 1GB Awoof @ ₦370!');
+  const [pushBody, setPushBody] = useState('Fresh MTN Awoof deals just dropped: 1GB (1 Day) ₦370, 500MB (7 Days) ₦250, and 2GB (30 Days) ₦495. Tap to buy in 5 seconds!');
+  const [pushUrl, setPushUrl] = useState('/dashboard/data');
+  const [pushAlsoUpdateBanner, setPushAlsoUpdateBanner] = useState(true);
+  const [isSendingPushBlast, setIsSendingPushBlast] = useState(false);
+  const [pushBlastResult, setPushBlastResult] = useState<string | null>(null);
+  const [pushBlastError, setPushBlastError] = useState<string | null>(null);
+  const [pushStats, setPushStats] = useState<{ totalSubscribers: number; fcmDevices: number; androidDevices: number; webPwaDevices: number }>({
+    totalSubscribers: 0,
+    fcmDevices: 0,
+    androidDevices: 0,
+    webPwaDevices: 0
+  });
+  const [pushHistory, setPushHistory] = useState<any[]>([]);
+  const [isLoadingPushStats, setIsLoadingPushStats] = useState(false);
+
   // Check session on mount
   useEffect(() => {
     const sessionAuth = sessionStorage.getItem('admin_salam_auth');
@@ -218,11 +236,81 @@ export default function AdminSalamPage() {
       // Check live balances & Paystack feed
       checkGatewaysBalance(fetchedSettings);
       fetchPaystackTransactions();
+      fetchPushBroadcastStats();
     } catch (err) {
       console.error('Error loading admin data:', err);
     } finally {
       setIsLoadingOrders(false);
       setIsLoadingUsers(false);
+    }
+  };
+
+  const fetchPushBroadcastStats = async () => {
+    if (!user) return;
+    setIsLoadingPushStats(true);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/notifications/broadcast', {
+        headers: { Authorization: `Bearer ${idToken}` }
+      });
+      const data = await res.json();
+      if (res.ok && data.status) {
+        setPushStats(data.stats || { totalSubscribers: 0, fcmDevices: 0, androidDevices: 0, webPwaDevices: 0 });
+        setPushHistory(Array.isArray(data.history) ? data.history : []);
+      }
+    } catch (err) {
+      console.warn('Could not load push broadcast stats:', err);
+    } finally {
+      setIsLoadingPushStats(false);
+    }
+  };
+
+  const handleSendPushBlast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) {
+      setPushBlastError('Please sign in with an authorized admin email to send push blasts.');
+      return;
+    }
+    if (!pushTitle.trim() || !pushBody.trim()) {
+      setPushBlastError('Both title and message are required.');
+      return;
+    }
+    setIsSendingPushBlast(true);
+    setPushBlastError(null);
+    setPushBlastResult(null);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/notifications/broadcast', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          title: pushTitle.trim(),
+          body: pushBody.trim(),
+          url: pushUrl.trim() || '/dashboard/data',
+          updateSiteBanner: pushAlsoUpdateBanner
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.status) {
+        setPushBlastResult(data.msg || 'Native push notification blast sent!');
+        if (pushAlsoUpdateBanner) {
+          setAdminSettings((prev) => ({
+            ...prev,
+            broadcastActive: true,
+            broadcastNotice: `${pushTitle.trim()} — ${pushBody.trim()}`
+          }));
+        }
+        fetchPushBroadcastStats();
+      } else {
+        setPushBlastError(data.msg || 'Failed to send push blast.');
+      }
+    } catch (err: unknown) {
+      setPushBlastError(err instanceof Error ? err.message : 'Network error sending push blast.');
+    } finally {
+      setIsSendingPushBlast(false);
     }
   };
 
@@ -2981,83 +3069,308 @@ export default function AdminSalamPage() {
 
         {/* ================= TAB 4: SITE BROADCAST & ANNOUNCEMENTS ================= */}
         {activeTab === 'broadcast' && (
-          <div className="bg-white rounded-xl border border-slate-200/60 shadow-2xs p-6 sm:p-8 space-y-6">
-            <div>
-              <h2 className="text-xl font-extrabold text-slate-900 font-space">
-                Site Broadcast &amp; Alert Banner
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                Post live notices to customer dashboards (e.g. telecom downtime alerts, price updates, holiday bonuses).
-              </p>
-            </div>
-
-            <form onSubmit={handleSaveSettings} className="space-y-6 max-w-2xl">
-              <div className="flex items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-xl">
+          <div className="space-y-6">
+            {/* Native Push Notification & Deal Blast Engine */}
+            <div className="bg-white rounded-xl border border-indigo-200/80 shadow-2xs p-6 sm:p-8 space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
                 <div>
-                  <p className="text-xs font-bold text-slate-800">Broadcast Banner Active</p>
-                  <p className="text-[11px] text-slate-500">Toggle this to show or hide the announcement bar across user dashboards.</p>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Bell className="w-5 h-5 text-[#4f46e5]" />
+                    <h2 className="text-xl font-extrabold text-slate-900 font-space">
+                      Native Phone &amp; Desktop Push Blast
+                    </h2>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Web • PWA • Android + FCM v1
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                    Send real OS-level notifications straight to customers&apos; phones and desktops whenever new MTN Awoof or flash deals drop.
+                  </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAdminSettings({
-                      ...adminSettings,
-                      broadcastActive: !(adminSettings.broadcastActive ?? true)
-                    })
-                  }
-                  className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${
-                    (adminSettings.broadcastActive ?? true) ? 'bg-[#4f46e5]' : 'bg-slate-300'
-                  }`}
-                >
-                  <div
-                    className={`w-5 h-5 rounded-full bg-white transition-transform transform shadow-sm ${
-                      (adminSettings.broadcastActive ?? true) ? 'translate-x-6' : 'translate-x-1'
-                    }`}
+
+                <div className="flex items-center gap-2 self-start sm:self-auto">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await enableNativeNotifications({ userId: user?.uid, userEmail: user?.email || '' });
+                      await showNativeNotification({
+                        title: pushTitle || 'DataAbeg Deal Alert',
+                        body: pushBody || 'Test native notification from DataAbeg HQ!',
+                        url: pushUrl || '/dashboard/data',
+                        tag: 'admin-preview-test'
+                      });
+                    }}
+                    className="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Bell className="w-3.5 h-3.5 text-[#4f46e5]" />
+                    <span>Test on This Device</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={fetchPushBroadcastStats}
+                    disabled={isLoadingPushStats}
+                    className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 cursor-pointer"
+                    title="Refresh subscriber stats"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isLoadingPushStats ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Subscriber Metrics Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-100">
+                  <div className="text-[10px] font-bold uppercase text-indigo-700">Opted-In Devices</div>
+                  <div className="text-xl font-black text-[#4f46e5] font-space mt-0.5">{pushStats.totalSubscribers}</div>
+                  <div className="text-[10px] text-indigo-700/80">Ready for alerts</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-100">
+                  <div className="text-[10px] font-bold uppercase text-emerald-700">FCM Background Push</div>
+                  <div className="text-xl font-black text-emerald-700 font-space mt-0.5">{pushStats.fcmDevices}</div>
+                  <div className="text-[10px] text-emerald-700/80">Even when app closed</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <div className="text-[10px] font-bold uppercase text-slate-500">Web / PWA</div>
+                  <div className="text-xl font-black text-slate-900 font-space mt-0.5">{pushStats.webPwaDevices}</div>
+                  <div className="text-[10px] text-slate-400">Chrome / Safari / Edge</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-100">
+                  <div className="text-[10px] font-bold uppercase text-amber-700">Android App</div>
+                  <div className="text-xl font-black text-slate-900 font-space mt-0.5">{pushStats.androidDevices}</div>
+                  <div className="text-[10px] text-amber-800/80">Native tray channel</div>
+                </div>
+              </div>
+
+              {/* 1-Click Promo Presets */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Quick 1-Click Offer Templates
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    {
+                      label: 'MTN 1GB Awoof ₦370',
+                      title: '🔥 NEW MTN 1GB Awoof @ ₦370!',
+                      body: 'New 1-Day MTN 1GB Awoof bundle is live for just ₦370! Delivered in 5 seconds on DataAbeg.',
+                      url: '/dashboard/data'
+                    },
+                    {
+                      label: 'MTN 2GB 30-Day ₦495',
+                      title: '⚡ Mega Deal: MTN 2GB (30 Days) @ ₦495!',
+                      body: 'Grab 2GB MTN Awoof valid for 30 full days at ₦495 — plus 500MB (7 Days) at ₦250. Tap now!',
+                      url: '/dashboard/data'
+                    },
+                    {
+                      label: 'MTN 1GB Loan-Line ₦430',
+                      title: '✅ MTN 1GB 30-Day Works on Loan Lines!',
+                      body: 'Owe MTN airtime? Our ₦430 1GB 30-Day Awoof bundle still delivers cleanly to your line!',
+                      url: '/dashboard/data'
+                    }
+                  ].map((tpl) => (
+                    <button
+                      key={tpl.label}
+                      type="button"
+                      onClick={() => {
+                        setPushTitle(tpl.title);
+                        setPushBody(tpl.body);
+                        setPushUrl(tpl.url);
+                      }}
+                      className="px-3 py-1.5 rounded-full bg-slate-100 hover:bg-indigo-50 hover:text-[#4f46e5] text-slate-700 text-[11px] font-bold transition-colors cursor-pointer"
+                    >
+                      {tpl.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Push Blast Form */}
+              <form onSubmit={handleSendPushBlast} className="space-y-4 max-w-2xl">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                      Notification Title
+                    </label>
+                    <input
+                      type="text"
+                      value={pushTitle}
+                      onChange={(e) => setPushTitle(e.target.value)}
+                      placeholder="🔥 NEW MTN 1GB Awoof @ ₦370!"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:border-[#4f46e5] outline-none text-xs font-semibold text-slate-900 bg-white"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                      Tap Opens Page
+                    </label>
+                    <select
+                      value={pushUrl}
+                      onChange={(e) => setPushUrl(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 focus:border-[#4f46e5] outline-none text-xs font-semibold text-slate-900 bg-white"
+                    >
+                      <option value="/dashboard/data">Buy Data (/dashboard/data)</option>
+                      <option value="/dashboard/airtime">Airtime (/dashboard/airtime)</option>
+                      <option value="/dashboard/wallet">Fund Wallet (/dashboard/wallet)</option>
+                      <option value="/dashboard">Dashboard (/dashboard)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                    Notification Message
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={pushBody}
+                    onChange={(e) => setPushBody(e.target.value)}
+                    placeholder="Write the offer details customers will see on their phone lock screen..."
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:border-[#4f46e5] outline-none text-xs text-slate-900 bg-white"
+                    required
                   />
-                </button>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                  Broadcast Message Text
-                </label>
-                <textarea
-                  rows={3}
-                  value={adminSettings.broadcastNotice || ''}
-                  onChange={(e) =>
-                    setAdminSettings({ ...adminSettings, broadcastNotice: e.target.value })
-                  }
-                  placeholder="⚡ Instant 5-second mobile data delivery active across MTN, Airtel, Glo & 9mobile!"
-                  className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-[#4f46e5] outline-none text-xs text-slate-900 bg-white"
-                />
-              </div>
-
-              {/* Live Preview */}
-              <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
-                  Live Customer Preview
-                </label>
-                <div className="p-3.5 rounded-xl bg-indigo-50/80 border border-indigo-200/80 text-indigo-950 flex items-center gap-2.5 text-xs font-semibold">
-                  <Megaphone className="w-4 h-4 text-[#4f46e5] shrink-0 animate-bounce" />
-                  <span>{adminSettings.broadcastNotice || '⚡ Super-fast 5-second carrier delivery active across MTN, Airtel, Glo & 9mobile!'}</span>
                 </div>
-              </div>
 
-              {saveSuccessMsg && (
-                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>{saveSuccessMsg}</span>
+                <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pushAlsoUpdateBanner}
+                    onChange={(e) => setPushAlsoUpdateBanner(e.target.checked)}
+                    className="rounded border-slate-300 text-[#4f46e5] focus:ring-[#4f46e5]"
+                  />
+                  <span>Also update the top dashboard announcement banner with this offer</span>
+                </label>
+
+                {pushBlastError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>{pushBlastError}</span>
+                  </div>
+                )}
+
+                {pushBlastResult && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{pushBlastResult}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isSendingPushBlast}
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl font-bold text-white bg-gradient-to-r from-[#4f46e5] to-indigo-600 hover:from-[#4338ca] hover:to-indigo-700 shadow-lg shadow-indigo-600/20 text-xs transition-all cursor-pointer disabled:opacity-60"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>{isSendingPushBlast ? 'Sending Native Push Blast...' : 'Send Native Push Blast Now'}</span>
+                </button>
+              </form>
+
+              {/* Recent Push Blasts History */}
+              {pushHistory.length > 0 && (
+                <div className="pt-4 border-t border-slate-100 space-y-2.5">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                    Recent Push Blasts ({pushHistory.length})
+                  </h3>
+                  <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-xl overflow-hidden">
+                    {pushHistory.slice(0, 5).map((item) => (
+                      <div key={item.id} className="p-3 bg-slate-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 truncate">{item.title}</div>
+                          <div className="text-[11px] text-slate-500 truncate">{item.body}</div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-[10px] font-bold text-emerald-700">
+                            {item.fcmSent || 0} FCM sent • {item.totalSubscribers || 0} opted-in
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {item.sentAt ? new Date(item.sentAt).toLocaleString() : ''}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
+            </div>
 
-              <button
-                type="submit"
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl font-bold text-white bg-[#4f46e5] hover:bg-[#4338ca] shadow-md shadow-indigo-600/20 text-xs transition-all cursor-pointer"
-              >
-                <Save className="w-4 h-4" />
-                <span>Save &amp; Publish Announcement</span>
-              </button>
-            </form>
+            {/* Existing Dashboard Announcement Banner Settings */}
+            <div className="bg-white rounded-xl border border-slate-200/60 shadow-2xs p-6 sm:p-8 space-y-6">
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-900 font-space">
+                  Site Broadcast &amp; Alert Banner
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                  Update the static banner shown at the top of customer dashboards without sending a push alert.
+                </p>
+              </div>
+
+              <form onSubmit={handleSaveSettings} className="space-y-6 max-w-2xl">
+                <div className="flex items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-xl">
+                  <div>
+                    <p className="text-xs font-bold text-slate-800">Broadcast Banner Active</p>
+                    <p className="text-[11px] text-slate-500">Toggle this to show or hide the announcement bar across user dashboards.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAdminSettings({
+                        ...adminSettings,
+                        broadcastActive: !(adminSettings.broadcastActive ?? true)
+                      })
+                    }
+                    className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${
+                      (adminSettings.broadcastActive ?? true) ? 'bg-[#4f46e5]' : 'bg-slate-300'
+                    }`}
+                  >
+                    <div
+                      className={`w-5 h-5 rounded-full bg-white transition-transform transform shadow-sm ${
+                        (adminSettings.broadcastActive ?? true) ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
+                    Broadcast Message Text
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={adminSettings.broadcastNotice || ''}
+                    onChange={(e) =>
+                      setAdminSettings({ ...adminSettings, broadcastNotice: e.target.value })
+                    }
+                    placeholder="⚡ Instant 5-second mobile data delivery active across MTN, Airtel, Glo & 9mobile!"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:border-[#4f46e5] outline-none text-xs text-slate-900 bg-white"
+                  />
+                </div>
+
+                {/* Live Preview */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
+                    Live Customer Preview
+                  </label>
+                  <div className="p-3.5 rounded-xl bg-indigo-50/80 border border-indigo-200/80 text-indigo-950 flex items-center gap-2.5 text-xs font-semibold">
+                    <Megaphone className="w-4 h-4 text-[#4f46e5] shrink-0 animate-bounce" />
+                    <span>{adminSettings.broadcastNotice || '⚡ Super-fast 5-second carrier delivery active across MTN, Airtel, Glo & 9mobile!'}</span>
+                  </div>
+                </div>
+
+                {saveSuccessMsg && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{saveSuccessMsg}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl font-bold text-white bg-[#4f46e5] hover:bg-[#4338ca] shadow-md shadow-indigo-600/20 text-xs transition-all cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Save &amp; Publish Announcement</span>
+                </button>
+              </form>
+            </div>
           </div>
         )}
 
