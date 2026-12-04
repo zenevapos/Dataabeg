@@ -483,7 +483,15 @@ export function PurchaseModal({
 
           let friendlyMsg = rawMsg;
           const lowerMsg = rawMsg.toLowerCase();
-          if (lowerMsg.includes('whitelisted ip')) {
+          if (
+            lowerMsg.includes('<!doctype') ||
+            lowerMsg.includes('<html') ||
+            lowerMsg.includes('<style') ||
+            lowerMsg.includes('phusion passenger')
+          ) {
+            friendlyMsg =
+              'The telecom network gateway experienced a brief server hiccup. Your wallet was NOT charged — please try again in a minute.';
+          } else if (lowerMsg.includes('whitelisted ip')) {
             console.warn('GladTidings IP whitelist rejection:', rawMsg);
             friendlyMsg = isAdmin
               ? `Admin Gateway Error: ${rawMsg} (Route via GLADTIDINGS_PROXY_URL / FIXIE_URL static IP or disable IP whitelist on GladTidings.)`

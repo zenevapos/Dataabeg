@@ -32,11 +32,27 @@ export function getGladTidingsProxyHost(): string | null {
 }
 
 function safeParseJson(rawText: string, status: number): unknown {
-  if (!rawText) return { error: `HTTP ${status}` };
+  if (!rawText) {
+    return {
+      error: `The telecom network gateway is temporarily busy (HTTP ${status}). Your wallet was NOT charged — please try again in a moment.`
+    };
+  }
   try {
     return JSON.parse(rawText);
   } catch {
-    return { error: rawText || `HTTP ${status}` };
+    const trimmed = rawText.trim().toLowerCase();
+    if (
+      trimmed.startsWith('<!doctype') ||
+      trimmed.startsWith('<html') ||
+      trimmed.includes('<head>') ||
+      trimmed.includes('phusion passenger') ||
+      trimmed.includes('<body')
+    ) {
+      return {
+        error: `The telecom network gateway experienced a brief server hiccup (HTTP ${status}). Your wallet was NOT charged — please try again in a minute.`
+      };
+    }
+    return { error: rawText.slice(0, 220) || `HTTP ${status}` };
   }
 }
 
