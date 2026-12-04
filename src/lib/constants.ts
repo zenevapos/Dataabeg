@@ -95,6 +95,23 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
     savingsPercentage: 42
   },
   {
+    id: 'mtn-awoof-1gb-1day',
+    planId: 265,
+    networkId: 1,
+    networkName: 'MTN',
+    name: 'MTN 1.0GB Awoof (1 Day)',
+    category: 'SPECIAL',
+    categoryLabel: '⚡ Awoof 1-Day Flash',
+    size: '1.0GB',
+    sizeInMB: 1024,
+    validity: '1 Day',
+    costPrice: 320,
+    sellingPrice: 360,
+    retailPrice: 500,
+    isPopular: true,
+    savingsPercentage: 28
+  },
+  {
     id: 'mtn-awoof-1gb',
     planId: 808,
     networkId: 1,
