@@ -634,23 +634,58 @@ export default function AdminSalamPage() {
     return Math.round(amountPaid * 0.14);
   };
 
+  const isWalletFundingOrder = (o: Transaction) =>
+    (o.serviceType as string) === 'wallet_funding' ||
+    o.network === 'Paystack' ||
+    o.network === 'Wallet' ||
+    o.paymentMethod === 'ADMIN_MANUAL' ||
+    String(o.reference || '').startsWith('FUND-') ||
+    String(o.reference || '').startsWith('ADJUST-');
+
+  // Official Nigeria Paystack fee fallback (1.5% + ₦100 waived under ₦2,500, capped at ₦2,000)
+  const getPaystackTxFee = (tx: any): number => {
+    if (typeof tx?.fees === 'number' && Number.isFinite(tx.fees) && tx.fees > 0) {
+      return Math.round(tx.fees * 100) / 100;
+    }
+    const amt = Number(tx?.amount || 0);
+    if (amt <= 0) return 0;
+    const rawFee = amt * 0.015 + (amt >= 2500 ? 100 : 0);
+    return Math.round(Math.min(rawFee, 2000) * 100) / 100;
+  };
+
   const successfulOrders = orders.filter((o) => o.status === 'SUCCESS' || o.status === 'successful');
-  const successfulOrdersCount = successfulOrders.length;
+  const successfulVtuOrders = successfulOrders.filter((o) => !isWalletFundingOrder(o));
+  const successfulOrdersCount = successfulVtuOrders.length;
   const pendingOrdersCount = orders.filter((o) => o.status === 'PENDING' || o.status === 'pending').length;
   const failedOrdersCount = orders.filter((o) => o.status === 'FAILED' || o.status === 'failed').length;
 
-  const totalRevenue = successfulOrders.reduce((sum, o) => sum + (o.amountPaid || o.amount || 0), 0);
-  const totalProfit = successfulOrders.reduce((sum, o) => sum + getOrderProfit(o), 0);
-  const avgProfitMargin = totalRevenue > 0 ? Math.round((totalProfit / totalRevenue) * 1000) / 10 : 16.2;
+  const totalRevenue = successfulVtuOrders.reduce((sum, o) => sum + (o.amountPaid || o.amount || 0), 0);
+  const grossVtuProfit = successfulVtuOrders.reduce((sum, o) => sum + getOrderProfit(o), 0);
+
+  // Real Paystack fee deductions (directly from live Paystack API transactions)
+  const paidPaystackAll = paystackTransactions.filter((t) => t.status === 'success');
+  const totalPaystackFees = Math.round(
+    paidPaystackAll.reduce((sum, tx) => sum + getPaystackTxFee(tx), 0) * 100
+  ) / 100;
+  const todayPaystackFees = Math.round(
+    paidPaystackAll
+      .filter((tx) => new Date(tx.paid_at || tx.created_at || 0).getTime() >= todayStart)
+      .reduce((sum, tx) => sum + getPaystackTxFee(tx), 0) * 100
+  ) / 100;
+
+  // True Net Profit = Gross VTU Profit - Paystack Fees Deducted
+  const totalProfit = Math.round((grossVtuProfit - totalPaystackFees) * 100) / 100;
+  const avgProfitMargin = totalRevenue > 0 ? Math.round((totalProfit / totalRevenue) * 1000) / 10 : 0;
   const averageOrderValue = successfulOrdersCount > 0 ? Math.round(totalRevenue / successfulOrdersCount) : 0;
 
   // Today's metrics
-  const todayOrders = successfulOrders.filter((o) => {
+  const todayOrders = successfulVtuOrders.filter((o) => {
     const t = new Date(o.timestamp || o.createdAt || 0).getTime();
     return t >= todayStart;
   });
   const todayRevenue = todayOrders.reduce((sum, o) => sum + (o.amountPaid || o.amount || 0), 0);
-  const todayProfit = todayOrders.reduce((sum, o) => sum + getOrderProfit(o), 0);
+  const todayGrossProfit = todayOrders.reduce((sum, o) => sum + getOrderProfit(o), 0);
+  const todayProfit = Math.round((todayGrossProfit - todayPaystackFees) * 100) / 100;
 
   // Delivery rate
   const deliverySuccessRate = orders.length > 0
@@ -954,14 +989,6 @@ export default function AdminSalamPage() {
     });
 
   // Filtered Orders (with Date Range, Category & Payment Method)
-  const isWalletFundingOrder = (o: Transaction) =>
-    (o.serviceType as string) === 'wallet_funding' ||
-    o.network === 'Paystack' ||
-    o.network === 'Wallet' ||
-    o.paymentMethod === 'ADMIN_MANUAL' ||
-    String(o.reference || '').startsWith('FUND-') ||
-    String(o.reference || '').startsWith('ADJUST-');
-
   const getCutoffMs = (range: 'all' | 'today' | '7d' | '30d') => {
     if (range === 'today') return todayStart;
     if (range === '7d') return sevenDaysAgo;
@@ -969,7 +996,7 @@ export default function AdminSalamPage() {
     return 0;
   };
 
-  // Period-scoped analytics metrics (VTU sales vs wallet deposits + signups)
+  // Period-scoped analytics metrics (VTU sales vs wallet deposits + Paystack fee deductions)
   const analyticsCutoff = getCutoffMs(analyticsRange);
   const periodSuccessfulOrders = successfulOrders.filter((o) => {
     if (!analyticsCutoff) return true;
@@ -981,6 +1008,14 @@ export default function AdminSalamPage() {
   const periodVtuRevenue = periodVtuOrders.reduce((s, o) => s + (o.amountPaid || o.amount || 0), 0);
   const periodVtuProfit = periodVtuOrders.reduce((s, o) => s + getOrderProfit(o), 0);
   const periodWalletDeposits = periodFundingOrders.reduce((s, o) => s + (o.amountPaid || o.amount || 0), 0);
+  const periodPaidPaystackTx = paidPaystackAll.filter((tx) => {
+    if (!analyticsCutoff) return true;
+    return new Date(tx.paid_at || tx.created_at || 0).getTime() >= analyticsCutoff;
+  });
+  const periodPaystackFees = Math.round(
+    periodPaidPaystackTx.reduce((s, tx) => s + getPaystackTxFee(tx), 0) * 100
+  ) / 100;
+  const periodNetProfit = Math.round((periodVtuProfit - periodPaystackFees) * 100) / 100;
   const periodNewSignups = usersList.filter((u) => {
     if (!analyticsCutoff) return true;
     const t = u.createdAt ? new Date(u.createdAt).getTime() : 0;
@@ -1412,18 +1447,20 @@ export default function AdminSalamPage() {
       <main className="w-full max-w-[1720px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {/* KPI Summary Cards - Sleek, unboxed & easy to understand */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
-          {/* Card 1: Profit */}
+          {/* Card 1: True Net Profit (After Paystack Fees) */}
           <div className="bg-white rounded-xl border border-slate-200/60 p-4.5 shadow-2xs flex flex-col justify-between hover:border-slate-300 transition-all">
             <div className="flex items-center justify-between text-slate-500 text-[11px] font-bold uppercase tracking-wider">
-              <span>Total Profit Made</span>
-              <span className="text-emerald-700 font-extrabold text-xs">{avgPlanMargin}% margin</span>
+              <span>True Net Profit</span>
+              <span className={`font-extrabold text-xs ${totalProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                {avgProfitMargin}% net
+              </span>
             </div>
             <div className="mt-2.5">
-              <span className="text-2xl font-black text-emerald-600 font-space tracking-tight">
-                {formatCurrency(totalProfit)}
+              <span className={`text-2xl font-black font-space tracking-tight ${totalProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                {totalProfit < 0 ? '-' : ''}₦{Math.abs(totalProfit).toLocaleString('en-NG', { maximumFractionDigits: 2 })}
               </span>
-              <p className="text-[11px] text-slate-500 mt-1 truncate">
-                <span className="text-emerald-600 font-semibold">+{formatCurrency(todayProfit)}</span> today
+              <p className="text-[11px] text-slate-500 mt-1 truncate" title={`Gross VTU Profit: ₦${grossVtuProfit.toLocaleString()} − Paystack Fees: ₦${totalPaystackFees.toLocaleString()}`}>
+                Gross <span className="font-semibold text-slate-700">₦{grossVtuProfit.toLocaleString()}</span> • <span className="text-rose-600 font-semibold">-₦{totalPaystackFees.toLocaleString('en-NG', { maximumFractionDigits: 2 })}</span> Paystack
               </p>
             </div>
           </div>
@@ -1661,28 +1698,45 @@ export default function AdminSalamPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
                 <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-100">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Data &amp; VTU Sales</div>
                   <div className="text-lg font-black text-slate-900 font-space mt-1">{formatCurrency(periodVtuRevenue)}</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">{periodVtuOrders.length} completed VTU orders</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">{periodVtuOrders.length} VTU orders</div>
                 </div>
-                <div className="p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-100">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Net VTU Profit</div>
-                  <div className="text-lg font-black text-emerald-700 font-space mt-1">+{formatCurrency(periodVtuProfit)}</div>
-                  <div className="text-[11px] text-emerald-700/80 mt-0.5">
-                    {periodVtuRevenue > 0 ? `${Math.round((periodVtuProfit / periodVtuRevenue) * 1000) / 10}% real margin` : '0% margin'}
+                <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/70">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Gross VTU Profit</div>
+                  <div className="text-lg font-black text-slate-900 font-space mt-1">+{formatCurrency(periodVtuProfit)}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {periodVtuRevenue > 0 ? `${Math.round((periodVtuProfit / periodVtuRevenue) * 1000) / 10}% before fees` : '0% gross'}
                   </div>
                 </div>
-                <div className="p-3.5 rounded-xl bg-indigo-50/50 border border-indigo-100">
+                <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200/80">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-rose-700">Paystack Fees Deducted</div>
+                  <div className="text-lg font-black text-rose-600 font-space mt-1">
+                    -₦{periodPaystackFees.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[11px] text-rose-700/80 mt-0.5">
+                    Across {periodPaidPaystackTx.length} paid Paystack tx
+                  </div>
+                </div>
+                <div className={`p-3.5 rounded-xl border ${periodNetProfit >= 0 ? 'bg-emerald-50/70 border-emerald-200' : 'bg-rose-50/80 border-rose-300'}`}>
+                  <div className={`text-[10px] font-bold uppercase tracking-wider ${periodNetProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    TRUE Net Profit
+                  </div>
+                  <div className={`text-lg font-black font-space mt-1 ${periodNetProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    {periodNetProfit < 0 ? '-' : '+'}₦{Math.abs(periodNetProfit).toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                  </div>
+                  <div className={`text-[11px] mt-0.5 ${periodNetProfit >= 0 ? 'text-emerald-700/80' : 'text-rose-700/80'}`}>
+                    Gross − Paystack cut
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-indigo-50/50 border border-indigo-100 col-span-2 lg:col-span-1">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700">Wallet Deposits</div>
                   <div className="text-lg font-black text-[#4f46e5] font-space mt-1">{formatCurrency(periodWalletDeposits)}</div>
-                  <div className="text-[11px] text-indigo-700/80 mt-0.5">{periodFundingOrders.length} top-up credits</div>
-                </div>
-                <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-100">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700">New Signups</div>
-                  <div className="text-lg font-black text-slate-900 font-space mt-1">{periodNewSignups} users</div>
-                  <div className="text-[11px] text-amber-800/80 mt-0.5">{activeTodayDetails.length} active today</div>
+                  <div className="text-[11px] text-indigo-700/80 mt-0.5">
+                    {periodFundingOrders.length} credits • {periodNewSignups} new users
+                  </div>
                 </div>
               </div>
             </div>
@@ -2433,6 +2487,7 @@ export default function AdminSalamPage() {
                       <th className="px-3 py-2.5">Customer</th>
                       <th className="px-3 py-2.5">Type</th>
                       <th className="px-3 py-2.5">Amount</th>
+                      <th className="px-3 py-2.5">Paystack Fee</th>
                       <th className="px-3 py-2.5">Channel</th>
                       <th className="px-3 py-2.5">Status</th>
                       <th className="px-3 py-2.5">Date</th>
@@ -2442,7 +2497,7 @@ export default function AdminSalamPage() {
                   <tbody className="divide-y divide-slate-100">
                     {filteredPaystackTransactions.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="px-4 py-6 text-center text-slate-400">
+                        <td colSpan={9} className="px-4 py-6 text-center text-slate-400">
                           {isLoadingPaystack
                             ? 'Loading live Paystack transactions...'
                             : `No ${paystackStatusFilter === 'all' ? '' : paystackStatusFilter + ' '}Paystack transactions match your filter.`}
@@ -2451,6 +2506,8 @@ export default function AdminSalamPage() {
                     ) : (
                       filteredPaystackTransactions.map((tx) => {
                         const syncedInFirestore = orders.some((o) => o.reference === tx.reference);
+                        const txFee = tx.status === 'success' ? getPaystackTxFee(tx) : 0;
+                        const txNet = Math.max(0, Math.round((Number(tx.amount || 0) - txFee) * 100) / 100);
                         return (
                           <tr key={tx.reference} className="hover:bg-slate-50/70">
                             <td className="px-3 py-2.5 font-mono text-[11px] font-semibold text-slate-800">{tx.reference}</td>
@@ -2460,6 +2517,16 @@ export default function AdminSalamPage() {
                             </td>
                             <td className="px-3 py-2.5 text-[11px] text-slate-600">{tx.type}</td>
                             <td className="px-3 py-2.5 font-bold text-slate-900">₦{Number(tx.amount || 0).toLocaleString()}</td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              {tx.status === 'success' ? (
+                                <div>
+                                  <div className="font-bold text-rose-600 text-[11px]">-₦{txFee.toLocaleString('en-NG', { maximumFractionDigits: 2 })}</div>
+                                  <div className="text-[10px] text-emerald-700 font-semibold">Net ₦{txNet.toLocaleString('en-NG', { maximumFractionDigits: 2 })}</div>
+                                </div>
+                              ) : (
+                                <span className="text-[10px] text-slate-400">₦0</span>
+                              )}
+                            </td>
                             <td className="px-3 py-2.5 uppercase text-[10px] font-semibold text-slate-500">{tx.channel || '—'}</td>
                             <td className="px-3 py-2.5">
                               <span

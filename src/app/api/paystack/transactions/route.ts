@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
-    const perPage = Math.min(Number(searchParams.get('perPage') || 50), 100);
+    const perPage = Math.min(Number(searchParams.get('perPage') || 100), 100);
     const statusFilter = searchParams.get('status') || '';
 
     const url = new URL('https://api.paystack.co/transaction');
@@ -51,22 +51,28 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const transactions = (json.data || []).map((t: any) => ({
-      id: t.id,
-      reference: t.reference,
-      status: t.status,
-      amount: (t.amount || 0) / 100,
-      email: t.customer?.email || '',
-      phone: t.customer?.phone || t.metadata?.phone || '',
-      channel: t.channel || '',
-      gateway_response: t.gateway_response || '',
-      created_at: t.created_at,
-      paid_at: t.paid_at,
-      type: t.metadata?.type || 'unknown',
-      uid: t.metadata?.uid || '',
-      planName: t.metadata?.planName || '',
-      networkName: t.metadata?.networkName || ''
-    }));
+    const transactions = (json.data || []).map((t: any) => {
+      const amountNaira = (t.amount || 0) / 100;
+      const feesNaira = typeof t.fees === 'number' ? t.fees / 100 : 0;
+      return {
+        id: t.id,
+        reference: t.reference,
+        status: t.status,
+        amount: amountNaira,
+        fees: feesNaira,
+        netAmount: Math.max(0, Math.round((amountNaira - feesNaira) * 100) / 100),
+        email: t.customer?.email || '',
+        phone: t.customer?.phone || t.metadata?.phone || '',
+        channel: t.channel || '',
+        gateway_response: t.gateway_response || '',
+        created_at: t.created_at,
+        paid_at: t.paid_at,
+        type: t.metadata?.type || 'unknown',
+        uid: t.metadata?.uid || '',
+        planName: t.metadata?.planName || '',
+        networkName: t.metadata?.networkName || ''
+      };
+    });
 
     return NextResponse.json({
       status: true,
