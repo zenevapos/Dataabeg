@@ -4,7 +4,8 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/context/AuthContext';
 import { DataPlan, NetworkInfo, Transaction } from '@/lib/types';
-import { NETWORKS, CURATED_DATA_PLANS } from '@/lib/constants';
+import { NETWORKS } from '@/lib/constants';
+import { useLiveDataPlans } from '@/lib/pricing';
 import { fetchOrdersByUser, getAdminSettings, AdminSettings, DEFAULT_ADMIN_SETTINGS } from '@/lib/firebaseDb';
 import { formatCurrency } from '@/lib/utils';
 import { PurchaseModal } from '@/components/PurchaseModal';
@@ -33,6 +34,7 @@ import {
 
 export default function DashboardOverviewPage() {
   const { user, profile, refreshProfile } = useAuth();
+  const { plans: liveDataPlans } = useLiveDataPlans();
 
   // Balance visibility toggle (like Raenest)
   const [showBalance, setShowBalance] = useState(true);
@@ -75,7 +77,7 @@ export default function DashboardOverviewPage() {
   };
 
   const availablePlans = selectedNetworkId
-    ? CURATED_DATA_PLANS.filter((p) => p.networkId.toString() === selectedNetworkId)
+    ? liveDataPlans.filter((p) => p.networkId.toString() === selectedNetworkId)
     : [];
 
   const handleFormSubmit = (e: React.FormEvent) => {
@@ -99,7 +101,7 @@ export default function DashboardOverviewPage() {
     }
 
     const net = NETWORKS.find((n) => n.id.toString() === selectedNetworkId);
-    const plan = CURATED_DATA_PLANS.find((p) => p.id === selectedPlanId);
+    const plan = liveDataPlans.find((p) => p.id === selectedPlanId);
 
     if (!net || !plan) {
       setFormError('Invalid plan or network selected.');

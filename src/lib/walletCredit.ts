@@ -3,6 +3,7 @@ import { db, firebaseConfig } from './firebase';
 import { adminGetDoc, adminPatchDoc, isFirebaseAdminConfigured } from './firebaseAdmin';
 import { saveOrderToFirestore } from './firebaseDb';
 import { GladTidingsClient } from './gladtidings';
+import { CURATED_DATA_PLANS } from './constants';
 import { Transaction } from './types';
 
 const FIRESTORE_REST_BASE = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents`;
@@ -319,12 +320,34 @@ export async function fulfillServicePurchaseIdempotently(params: {
         airtime_type: 'VTU'
       });
     } else {
-      dispatchResult = await gladtidings.purchaseData({
-        network: Number(metadata.networkId),
-        plan: metadata.planId,
-        mobile_number: metadata.phone,
-        Ported_number: true
-      });
+      // Server-side authoritative price check (including admin-edited customPrices)
+      const matchedPlan = CURATED_DATA_PLANS.find(
+        (p) => Number(p.planId) === Number(metadata.planId) && Number(p.networkId) === Number(metadata.networkId)
+      );
+      let requiredPrice = matchedPlan ? matchedPlan.sellingPrice : 0;
+      if (matchedPlan && useAdmin) {
+        try {
+          const settings = await adminGetDoc('settings', 'general');
+          const customPrice = settings?.customPrices?.[matchedPlan.id];
+          if (typeof customPrice === 'number' && Number.isFinite(customPrice) && customPrice > 0) {
+            requiredPrice = Math.round(customPrice);
+          }
+        } catch {}
+      }
+
+      if (requiredPrice > 0 && amountInNaira + 0.01 < requiredPrice) {
+        dispatchResult = {
+          status: false,
+          msg: `Amount paid (₦${amountInNaira.toLocaleString()}) is below the current bundle price (₦${requiredPrice.toLocaleString()}).`
+        };
+      } else {
+        dispatchResult = await gladtidings.purchaseData({
+          network: Number(metadata.networkId),
+          plan: metadata.planId,
+          mobile_number: metadata.phone,
+          Ported_number: true
+        });
+      }
     }
   } catch (err: any) {
     dispatchResult = { status: false, msg: err?.message || 'Service dispensing failed.' };

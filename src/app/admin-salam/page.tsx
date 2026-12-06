@@ -50,7 +50,8 @@ import {
   Volume2,
   Bell,
   CheckCheck,
-  Eye
+  Eye,
+  RotateCcw
 } from 'lucide-react';
 import {
   SupportConversation,
@@ -73,6 +74,7 @@ import {
   updateOrderStatusInFirestore,
   getAdminSettings,
   saveAdminSettings,
+  invalidateAdminSettingsCache,
   fetchAllUsersFromFirestore,
   adminAdjustUserBalance,
   UserProfile,
@@ -82,6 +84,7 @@ import {
 import { formatCurrency } from '@/lib/utils';
 import NetworkLogo from '@/components/NetworkLogo';
 import { enableNativeNotifications, showNativeNotification } from '@/lib/notifications';
+import { applyCustomPlanPrices } from '@/lib/pricing';
 
 export default function AdminSalamPage() {
   const router = useRouter();
@@ -114,6 +117,13 @@ export default function AdminSalamPage() {
   const [pricingNetwork, setPricingNetwork] = useState<string>('ALL');
   const [pricingSort, setPricingSort] = useState<'PROFIT_DESC' | 'MARGIN_DESC' | 'PRICE_ASC' | 'PRICE_DESC' | 'NAME_ASC'>('PROFIT_DESC');
   const [simDailyOrders, setSimDailyOrders] = useState<number>(50);
+  // Admin-Only Inline Data Plan Price Editor State
+  const [draftSellingPrices, setDraftSellingPrices] = useState<Record<string, string>>({});
+  const [draftCostPrices, setDraftCostPrices] = useState<Record<string, string>>({});
+  const [isSavingPrices, setIsSavingPrices] = useState(false);
+  const [savingPlanId, setSavingPlanId] = useState<string | null>(null);
+  const [priceSaveMsg, setPriceSaveMsg] = useState<string | null>(null);
+  const [priceSaveError, setPriceSaveError] = useState<string | null>(null);
 
   // Firestore Data State
   const [orders, setOrders] = useState<Transaction[]>([]);
@@ -202,7 +212,7 @@ export default function AdminSalamPage() {
     setIsLoadingUsers(true);
     try {
       const [fetchedSettings, fetchedOrders, fetchedUsers] = await Promise.all([
-        getAdminSettings(),
+        getAdminSettings(true),
         fetchAllOrdersFromFirestore(200),
         fetchAllUsersFromFirestore(100)
       ]);
@@ -311,6 +321,204 @@ export default function AdminSalamPage() {
       setPushBlastError(err instanceof Error ? err.message : 'Network error sending push blast.');
     } finally {
       setIsSendingPushBlast(false);
+    }
+  };
+
+  // Strictly Admin-Only Data Plan Price Editor Handlers
+  const pendingPriceEditIds = Array.from(
+    new Set([...Object.keys(draftSellingPrices), ...Object.keys(draftCostPrices)])
+  );
+  const customPricesCount =
+    Object.keys(adminSettings.customPrices || {}).length +
+    Object.keys(adminSettings.customCostPrices || {}).length;
+
+  const handleSavePlanPrices = async (targetPlanId?: string) => {
+    if (!isEmailAdmin || !user) {
+      setPriceSaveError('Only authorized DataAbeg admins signed in with their admin email can edit data prices.');
+      return;
+    }
+
+    const idsToSave = targetPlanId ? [targetPlanId] : pendingPriceEditIds;
+    if (idsToSave.length === 0) return;
+
+    const sellingPayload: Record<string, number> = {};
+    const costPayload: Record<string, number> = {};
+
+    for (const pid of idsToSave) {
+      if (draftSellingPrices[pid] !== undefined) {
+        const parsed = Math.round(Number(draftSellingPrices[pid]));
+        if (!Number.isFinite(parsed) || parsed < 50 || parsed > 500000) {
+          setPriceSaveError('Selling price must be between ₦50 and ₦500,000.');
+          return;
+        }
+        sellingPayload[pid] = parsed;
+      }
+      if (draftCostPrices[pid] !== undefined) {
+        const parsed = Math.round(Number(draftCostPrices[pid]));
+        if (!Number.isFinite(parsed) || parsed < 10 || parsed > 500000) {
+          setPriceSaveError('API cost price must be between ₦10 and ₦500,000.');
+          return;
+        }
+        costPayload[pid] = parsed;
+      }
+    }
+
+    setIsSavingPrices(true);
+    setSavingPlanId(targetPlanId || 'ALL');
+    setPriceSaveError(null);
+    setPriceSaveMsg(null);
+
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/plan-prices', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          mode: 'merge',
+          customPrices: sellingPayload,
+          customCostPrices: costPayload
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.status) {
+        setPriceSaveError(data.msg || 'Could not save data plan prices.');
+        return;
+      }
+
+      invalidateAdminSettingsCache();
+      setAdminSettings((prev) => ({
+        ...prev,
+        customPrices: data.customPrices || {},
+        customCostPrices: data.customCostPrices || {},
+        pricesUpdatedBy: data.pricesUpdatedBy,
+        pricesUpdatedAt: data.pricesUpdatedAt
+      }));
+
+      setDraftSellingPrices((prev) => {
+        const next = { ...prev };
+        idsToSave.forEach((id) => delete next[id]);
+        return next;
+      });
+      setDraftCostPrices((prev) => {
+        const next = { ...prev };
+        idsToSave.forEach((id) => delete next[id]);
+        return next;
+      });
+
+      setPriceSaveMsg(
+        targetPlanId
+          ? 'Plan price updated live across DataAbeg!'
+          : `Saved ${idsToSave.length} updated plan price${idsToSave.length === 1 ? '' : 's'} live across DataAbeg!`
+      );
+      setTimeout(() => setPriceSaveMsg(null), 5000);
+    } catch (err: unknown) {
+      setPriceSaveError(err instanceof Error ? err.message : 'Network error saving plan prices.');
+    } finally {
+      setIsSavingPrices(false);
+      setSavingPlanId(null);
+    }
+  };
+
+  const handleResetPlanPrice = async (planId: string) => {
+    if (!isEmailAdmin || !user) {
+      setPriceSaveError('Only authorized DataAbeg admins can reset plan prices.');
+      return;
+    }
+    setIsSavingPrices(true);
+    setSavingPlanId(planId);
+    setPriceSaveError(null);
+    setPriceSaveMsg(null);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/plan-prices', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          mode: 'merge',
+          customPrices: { [planId]: null },
+          customCostPrices: { [planId]: null }
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.status) {
+        setPriceSaveError(data.msg || 'Could not reset plan price.');
+        return;
+      }
+      invalidateAdminSettingsCache();
+      setAdminSettings((prev) => ({
+        ...prev,
+        customPrices: data.customPrices || {},
+        customCostPrices: data.customCostPrices || {},
+        pricesUpdatedBy: data.pricesUpdatedBy,
+        pricesUpdatedAt: data.pricesUpdatedAt
+      }));
+      setDraftSellingPrices((prev) => {
+        const next = { ...prev };
+        delete next[planId];
+        return next;
+      });
+      setDraftCostPrices((prev) => {
+        const next = { ...prev };
+        delete next[planId];
+        return next;
+      });
+      setPriceSaveMsg('Plan restored to default catalog rate.');
+      setTimeout(() => setPriceSaveMsg(null), 4000);
+    } catch (err: unknown) {
+      setPriceSaveError(err instanceof Error ? err.message : 'Network error resetting price.');
+    } finally {
+      setIsSavingPrices(false);
+      setSavingPlanId(null);
+    }
+  };
+
+  const handleResetAllPrices = async () => {
+    if (!isEmailAdmin || !user) return;
+    if (typeof window !== 'undefined' && !window.confirm('Reset ALL custom data plan prices back to default catalog rates?')) {
+      return;
+    }
+    setIsSavingPrices(true);
+    setSavingPlanId('RESET_ALL');
+    setPriceSaveError(null);
+    setPriceSaveMsg(null);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/plan-prices', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({ mode: 'reset_all' })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.status) {
+        setPriceSaveError(data.msg || 'Could not reset all prices.');
+        return;
+      }
+      invalidateAdminSettingsCache();
+      setAdminSettings((prev) => ({
+        ...prev,
+        customPrices: {},
+        customCostPrices: {},
+        pricesUpdatedBy: data.pricesUpdatedBy,
+        pricesUpdatedAt: data.pricesUpdatedAt
+      }));
+      setDraftSellingPrices({});
+      setDraftCostPrices({});
+      setPriceSaveMsg('All data plan prices restored to default catalog rates.');
+      setTimeout(() => setPriceSaveMsg(null), 4000);
+    } catch (err: unknown) {
+      setPriceSaveError(err instanceof Error ? err.message : 'Network error resetting prices.');
+    } finally {
+      setIsSavingPrices(false);
+      setSavingPlanId(null);
     }
   };
 
@@ -928,13 +1136,44 @@ export default function AdminSalamPage() {
   });
   const maxDayRevenue = Math.max(...last7DaysData.map((d) => d.revenue), 1000);
 
-  // 6. Pricing Matrix Enriched Data
-  const enrichedPlans = CURATED_DATA_PLANS.map((plan) => {
-    const profitPerUnit = plan.sellingPrice - plan.costPrice;
-    const marginPercent = Math.round((profitPerUnit / plan.sellingPrice) * 1000) / 10;
-    const bankPrice = plan.retailPrice || Math.round(plan.sellingPrice * 1.5);
-    const customerSaving = bankPrice - plan.sellingPrice;
-    const customerSavingPercent = Math.round((customerSaving / bankPrice) * 100);
+  // 6. Pricing Matrix Enriched Data (applies live admin custom overrides + real-time draft previews)
+  const liveCatalogPlans = applyCustomPlanPrices(
+    CURATED_DATA_PLANS,
+    adminSettings.customPrices,
+    adminSettings.customCostPrices
+  );
+  const enrichedPlans = liveCatalogPlans.map((plan) => {
+    const basePlan = CURATED_DATA_PLANS.find((p) => p.id === plan.id) || plan;
+    const rawDraftSelling = draftSellingPrices[plan.id];
+    const rawDraftCost = draftCostPrices[plan.id];
+    const parsedDraftSelling = rawDraftSelling !== undefined && rawDraftSelling !== '' ? Number(rawDraftSelling) : NaN;
+    const parsedDraftCost = rawDraftCost !== undefined && rawDraftCost !== '' ? Number(rawDraftCost) : NaN;
+
+    const effectiveSellingPrice =
+      Number.isFinite(parsedDraftSelling) && parsedDraftSelling > 0
+        ? Math.round(parsedDraftSelling)
+        : plan.sellingPrice;
+    const effectiveCostPrice =
+      Number.isFinite(parsedDraftCost) && parsedDraftCost > 0
+        ? Math.round(parsedDraftCost)
+        : plan.costPrice;
+
+    const isCustomSelling =
+      typeof adminSettings.customPrices?.[plan.id] === 'number' &&
+      adminSettings.customPrices[plan.id] !== basePlan.sellingPrice;
+    const isCustomCost =
+      typeof adminSettings.customCostPrices?.[plan.id] === 'number' &&
+      adminSettings.customCostPrices[plan.id] !== basePlan.costPrice;
+    const isDirty = rawDraftSelling !== undefined || rawDraftCost !== undefined;
+
+    const profitPerUnit = effectiveSellingPrice - effectiveCostPrice;
+    const marginPercent =
+      effectiveSellingPrice > 0
+        ? Math.round((profitPerUnit / effectiveSellingPrice) * 1000) / 10
+        : 0;
+    const bankPrice = plan.retailPrice || Math.round(effectiveSellingPrice * 1.5);
+    const customerSaving = bankPrice - effectiveSellingPrice;
+    const customerSavingPercent = bankPrice > 0 ? Math.round((customerSaving / bankPrice) * 100) : 0;
 
     // Count matching orders
     const matchingOrders = successfulOrders.filter((o) => {
@@ -946,11 +1185,19 @@ export default function AdminSalamPage() {
     });
 
     const unitsSold = matchingOrders.length;
-    const realizedRevenue = unitsSold * plan.sellingPrice;
+    const realizedRevenue = unitsSold * effectiveSellingPrice;
     const realizedProfit = unitsSold * profitPerUnit;
 
     return {
       ...plan,
+      costPrice: effectiveCostPrice,
+      sellingPrice: effectiveSellingPrice,
+      savedSellingPrice: plan.sellingPrice,
+      savedCostPrice: plan.costPrice,
+      defaultSellingPrice: basePlan.sellingPrice,
+      defaultCostPrice: basePlan.costPrice,
+      isCustomPrice: isCustomSelling || isCustomCost,
+      isDirty,
       profitPerUnit,
       marginPercent,
       bankPrice,
@@ -3539,15 +3786,80 @@ export default function AdminSalamPage() {
                     Live wholesale API costs, selling rates, net profit margins per unit, commercial bank comparisons, and realized profit.
                   </p>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <span className="text-xs font-bold px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-space">
                     Avg Margin: {avgPlanMargin}%
                   </span>
                   <span className="text-xs font-bold px-3 py-1.5 rounded-full bg-indigo-50 text-[#4f46e5] border border-indigo-200 font-space">
                     {CURATED_DATA_PLANS.length} Active Bundles
                   </span>
+                  {isEmailAdmin && pendingPriceEditIds.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isSavingPrices}
+                      onClick={() => handleSavePlanPrices()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#4f46e5] hover:bg-[#4338ca] text-white text-xs font-bold shadow-sm transition-all cursor-pointer disabled:opacity-60"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>
+                        {savingPlanId === 'ALL'
+                          ? 'Saving...'
+                          : `Save All Changes (${pendingPriceEditIds.length})`}
+                      </span>
+                    </button>
+                  )}
+                  {isEmailAdmin && customPricesCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={isSavingPrices}
+                      onClick={handleResetAllPrices}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold border border-slate-200 transition-all cursor-pointer disabled:opacity-60"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset All Defaults</span>
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {/* Admin-Only Price Editing Guard Banner */}
+              {isEmailAdmin ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-xs">
+                  <div className="flex items-center gap-2 text-emerald-900 font-semibold">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>
+                      <strong>Admin-Only Live Price Editor Active</strong> — Signed in as{' '}
+                      <span className="font-mono">{user?.email}</span>. Edit any selling price or API cost below and click{' '}
+                      <strong>Save</strong> to update DataAbeg immediately.
+                    </span>
+                  </div>
+                  {adminSettings.pricesUpdatedAt && (
+                    <span className="text-[10px] text-emerald-700 font-mono shrink-0">
+                      Last edited {new Date(adminSettings.pricesUpdatedAt).toLocaleString()}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+                  <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    <strong>Read-Only Pricing Mode:</strong> Only authorized DataAbeg Admin accounts can edit data plan prices. Sign in with an authorized admin email to unlock price editing.
+                  </span>
+                </div>
+              )}
+
+              {priceSaveMsg && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>{priceSaveMsg}</span>
+                </div>
+              )}
+              {priceSaveError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{priceSaveError}</span>
+                </div>
+              )}
 
               {/* 4 Quick Stat Metric Badges */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -3723,12 +4035,13 @@ export default function AdminSalamPage() {
                       <th className="px-4 py-3.5">Bank Rate</th>
                       <th className="px-4 py-3.5">Customer Savings</th>
                       <th className="px-4 py-3.5 text-right">Units Sold</th>
+                      {isEmailAdmin && <th className="px-4 py-3.5 text-right">Admin Actions</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredPlans.length === 0 ? (
                       <tr>
-                        <td colSpan={10} className="py-12 text-center text-slate-400">
+                        <td colSpan={isEmailAdmin ? 11 : 10} className="py-12 text-center text-slate-400">
                           No data bundles matched your search.
                         </td>
                       </tr>
@@ -3736,9 +4049,17 @@ export default function AdminSalamPage() {
                       filteredPlans.map((plan) => {
                         const isTopProfit = plan.id === topProfitPlan?.id;
                         const isTopMargin = plan.id === topMarginPlan?.id;
+                        const isLossWarning = plan.profitPerUnit <= 0;
 
                         return (
-                          <tr key={plan.id} className="hover:bg-slate-50/70 transition-colors">
+                          <tr
+                            key={plan.id}
+                            className={`transition-colors ${
+                              plan.isDirty
+                                ? 'bg-indigo-50/40 hover:bg-indigo-50/70'
+                                : 'hover:bg-slate-50/70'
+                            }`}
+                          >
                             {/* Network */}
                             <td className="px-4 py-3.5 font-bold text-slate-900 whitespace-nowrap">
                               <div className="flex items-center gap-2">
@@ -3751,6 +4072,11 @@ export default function AdminSalamPage() {
                             <td className="px-4 py-3.5">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="font-bold text-slate-800">{plan.name}</span>
+                                {plan.isCustomPrice && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[9px] font-extrabold">
+                                    Custom
+                                  </span>
+                                )}
                                 {isTopProfit && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[9px] font-extrabold flex items-center gap-0.5">
                                     <Award className="w-2.5 h-2.5" /> Top Profit
@@ -3775,27 +4101,100 @@ export default function AdminSalamPage() {
 
                             {/* API Cost Price */}
                             <td className="px-4 py-3.5 whitespace-nowrap font-mono text-slate-600 font-medium">
-                              ₦{plan.costPrice.toLocaleString()}
+                              {isEmailAdmin ? (
+                                <div className="flex items-center gap-1">
+                                  <span className="text-slate-400 text-[11px]">₦</span>
+                                  <input
+                                    type="number"
+                                    min={10}
+                                    max={500000}
+                                    value={draftCostPrices[plan.id] ?? String(plan.savedCostPrice)}
+                                    onChange={(e) => {
+                                      const v = e.target.value;
+                                      setDraftCostPrices((prev) => {
+                                        const next = { ...prev };
+                                        if (v === String(plan.savedCostPrice)) {
+                                          delete next[plan.id];
+                                        } else {
+                                          next[plan.id] = v;
+                                        }
+                                        return next;
+                                      });
+                                    }}
+                                    aria-label={`API cost for ${plan.name}`}
+                                    className="w-20 px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#4f46e5] outline-none font-mono text-xs text-slate-700"
+                                  />
+                                </div>
+                              ) : (
+                                <>₦{plan.costPrice.toLocaleString()}</>
+                              )}
                             </td>
 
                             {/* Selling Price */}
                             <td className="px-4 py-3.5 whitespace-nowrap">
-                              <span className="font-black text-[#4f46e5] font-space text-sm">
-                                ₦{plan.sellingPrice.toLocaleString()}
-                              </span>
+                              {isEmailAdmin ? (
+                                <div>
+                                  <div className="flex items-center gap-1">
+                                    <span className="text-[#4f46e5] font-bold text-xs">₦</span>
+                                    <input
+                                      type="number"
+                                      min={50}
+                                      max={500000}
+                                      value={draftSellingPrices[plan.id] ?? String(plan.savedSellingPrice)}
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        setDraftSellingPrices((prev) => {
+                                          const next = { ...prev };
+                                          if (v === String(plan.savedSellingPrice)) {
+                                            delete next[plan.id];
+                                          } else {
+                                            next[plan.id] = v;
+                                          }
+                                          return next;
+                                        });
+                                      }}
+                                      aria-label={`Selling price for ${plan.name}`}
+                                      className={`w-24 px-2 py-1 rounded-lg border outline-none font-black font-space text-sm ${
+                                        isLossWarning
+                                          ? 'border-rose-400 bg-rose-50 text-rose-700'
+                                          : plan.isDirty
+                                            ? 'border-[#4f46e5] bg-white text-[#4f46e5] ring-2 ring-indigo-500/20'
+                                            : 'border-indigo-200 bg-indigo-50/40 focus:bg-white focus:border-[#4f46e5] text-[#4f46e5]'
+                                      }`}
+                                    />
+                                  </div>
+                                  {plan.isCustomPrice && (
+                                    <div className="text-[10px] text-slate-400 mt-0.5">
+                                      Default: ₦{plan.defaultSellingPrice.toLocaleString()}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="font-black text-[#4f46e5] font-space text-sm">
+                                  ₦{plan.sellingPrice.toLocaleString()}
+                                </span>
+                              )}
                             </td>
 
                             {/* Net Profit per Unit */}
                             <td className="px-4 py-3.5 text-center whitespace-nowrap">
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-bold font-space text-xs border border-emerald-200/60 shadow-2xs">
-                                +₦{plan.profitPerUnit.toLocaleString()}
+                              <span
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold font-space text-xs border shadow-2xs ${
+                                  isLossWarning
+                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200/60'
+                                }`}
+                              >
+                                {plan.profitPerUnit >= 0 ? '+' : '-'}₦{Math.abs(plan.profitPerUnit).toLocaleString()}
                               </span>
                             </td>
 
                             {/* Margin % */}
                             <td className="px-4 py-3.5 text-center whitespace-nowrap">
                               <span className={`inline-block px-2 py-0.5 rounded-md text-[11px] font-extrabold ${
-                                plan.marginPercent >= 18
+                                isLossWarning
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : plan.marginPercent >= 18
                                   ? 'bg-emerald-100 text-emerald-800'
                                   : plan.marginPercent >= 12
                                   ? 'bg-indigo-100 text-indigo-800'
@@ -3829,6 +4228,38 @@ export default function AdminSalamPage() {
                                 {plan.realizedProfit > 0 ? `+₦${plan.realizedProfit.toLocaleString()} profit` : 'No orders yet'}
                               </div>
                             </td>
+
+                            {/* Admin-Only Save / Reset Actions */}
+                            {isEmailAdmin && (
+                              <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={!plan.isDirty || isSavingPrices}
+                                    onClick={() => handleSavePlanPrices(String(plan.id))}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all ${
+                                      plan.isDirty
+                                        ? 'bg-[#4f46e5] hover:bg-[#4338ca] text-white shadow-xs cursor-pointer'
+                                        : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                    }`}
+                                  >
+                                    <Save className="w-3 h-3" />
+                                    <span>{savingPlanId === String(plan.id) ? '...' : 'Save'}</span>
+                                  </button>
+                                  {plan.isCustomPrice && (
+                                    <button
+                                      type="button"
+                                      disabled={isSavingPrices}
+                                      onClick={() => handleResetPlanPrice(String(plan.id))}
+                                      title="Reset to default catalog price"
+                                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            )}
                           </tr>
                         );
                       })

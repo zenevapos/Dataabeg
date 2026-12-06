@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { NETWORKS, CURATED_DATA_PLANS, DISCOS, CABLE_PROVIDERS, CABLE_PLANS } from '@/lib/constants';
+import { useLiveDataPlans } from '@/lib/pricing';
 import { NetworkInfo, DataPlan, PlanCategory, ElectricityDisco, CableProvider, CablePlan } from '@/lib/types';
 import { detectNetworkFromPhone, isValidNigerianPhone, normalizePhone, formatCurrency } from '@/lib/utils';
 import { ElectricityCheckoutDetails, CableCheckoutDetails } from '@/components/PurchaseModal';
@@ -34,8 +35,9 @@ export function DataPurchaseWidget({
   onSelectPlanForCheckout,
   onSelectElectricityForCheckout,
   onSelectCableForCheckout,
-  plans = CURATED_DATA_PLANS
+  plans: basePlans = CURATED_DATA_PLANS
 }: DataPurchaseWidgetProps) {
+  const { plans } = useLiveDataPlans(basePlans);
   // Service Switcher: data | airtime | electricity | cable
   const [serviceMode, setServiceMode] = useState<'data' | 'airtime' | 'electricity' | 'cable'>('data');
 

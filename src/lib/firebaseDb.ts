@@ -33,6 +33,10 @@ export interface AdminSettings {
   momoAccountName?: string;
   smartcashAccountNumber?: string;
   smartcashAccountName?: string;
+  customPrices?: Record<string, number>;
+  customCostPrices?: Record<string, number>;
+  pricesUpdatedBy?: string;
+  pricesUpdatedAt?: string;
 }
 
 export const DEFAULT_ADMIN_SETTINGS: AdminSettings = {
@@ -192,10 +196,46 @@ export async function updateOrderStatusInFirestore(
 let cachedSettings: AdminSettings | null = null;
 let settingsFetchPromise: Promise<AdminSettings> | null = null;
 
+export function invalidateAdminSettingsCache(): void {
+  cachedSettings = null;
+  settingsFetchPromise = null;
+}
+
+/**
+ * Subscribe to real-time Admin settings updates (used for live data pricing & banners)
+ */
+export function subscribeToAdminSettings(
+  onChange: (settings: AdminSettings) => void
+): () => void {
+  try {
+    const settingsRef = doc(db, 'settings', 'general');
+    return onSnapshot(
+      settingsRef,
+      (snap) => {
+        const merged = snap.exists()
+          ? ({ ...DEFAULT_ADMIN_SETTINGS, ...snap.data() } as AdminSettings)
+          : DEFAULT_ADMIN_SETTINGS;
+        cachedSettings = merged;
+        onChange(merged);
+      },
+      () => {
+        getAdminSettings().then(onChange).catch(() => onChange(DEFAULT_ADMIN_SETTINGS));
+      }
+    );
+  } catch {
+    getAdminSettings().then(onChange).catch(() => onChange(DEFAULT_ADMIN_SETTINGS));
+    return () => {};
+  }
+}
+
 /**
  * Get Admin settings from Firestore (gracefully cached and falls back silently)
  */
-export async function getAdminSettings(): Promise<AdminSettings> {
+export async function getAdminSettings(forceRefresh: boolean = false): Promise<AdminSettings> {
+  if (forceRefresh) {
+    cachedSettings = null;
+    settingsFetchPromise = null;
+  }
   if (cachedSettings) return cachedSettings;
   if (settingsFetchPromise) return settingsFetchPromise;
 

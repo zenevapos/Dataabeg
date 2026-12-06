@@ -1,11 +1,13 @@
 'use client';
 
 import React, { useState } from 'react';
-import { CURATED_DATA_PLANS, NETWORKS } from '@/lib/constants';
+import { NETWORKS } from '@/lib/constants';
+import { useLiveDataPlans } from '@/lib/pricing';
 import { formatCurrency } from '@/lib/utils';
 import { Code, Copy, Check, ExternalLink, Terminal, ShieldCheck } from 'lucide-react';
 
 export default function ApiDocsPage() {
+  const { plans: liveDataPlans } = useLiveDataPlans();
   const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
   const [selectedNetworkFilter, setSelectedNetworkFilter] = useState<number | 'ALL'>('ALL');
 
@@ -42,7 +44,7 @@ export default function ApiDocsPage() {
 const result = await response.json();
 console.log(result);`;
 
-  const filteredPlans = CURATED_DATA_PLANS.filter((p) => {
+  const filteredPlans = liveDataPlans.filter((p) => {
     return selectedNetworkFilter === 'ALL' || p.networkId === selectedNetworkFilter;
   });
 

@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { NETWORKS, CURATED_DATA_PLANS } from '@/lib/constants';
+import { NETWORKS } from '@/lib/constants';
+import { useLiveDataPlans } from '@/lib/pricing';
 import { DataPlan, NetworkInfo, PlanCategory, Transaction } from '@/lib/types';
 import { detectNetworkFromPhone, isValidNigerianPhone, normalizePhone, formatCurrency } from '@/lib/utils';
 import { PurchaseModal } from '@/components/PurchaseModal';
@@ -22,6 +23,7 @@ import {
 
 export default function BuyDataPage() {
   const { user, profile, refreshProfile } = useAuth();
+  const { plans: liveDataPlans } = useLiveDataPlans();
 
   const [selectedNetworkId, setSelectedNetworkId] = useState<number>(1);
   const [phoneNumber, setPhoneNumber] = useState<string>('');
@@ -62,12 +64,12 @@ export default function BuyDataPage() {
   };
 
   const availablePlans = useMemo(() => {
-    return CURATED_DATA_PLANS.filter((plan) => {
+    return liveDataPlans.filter((plan) => {
       const matchesNet = plan.networkId === selectedNetworkId;
       const matchesCat = categoryFilter === 'ALL' || plan.category === categoryFilter;
       return matchesNet && matchesCat;
     });
-  }, [selectedNetworkId, categoryFilter]);
+  }, [liveDataPlans, selectedNetworkId, categoryFilter]);
 
   useEffect(() => {
     if (availablePlans.length > 0 && !availablePlans.some((p) => p.id === selectedPlanId)) {

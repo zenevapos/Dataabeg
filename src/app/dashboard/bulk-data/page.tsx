@@ -2,13 +2,15 @@
 
 import React, { useState, useMemo } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { NETWORKS, CURATED_DATA_PLANS } from '@/lib/constants';
+import { NETWORKS } from '@/lib/constants';
+import { useLiveDataPlans } from '@/lib/pricing';
 import { formatCurrency, isValidNigerianPhone, normalizePhone } from '@/lib/utils';
 import { Grid, Send, AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react';
 import NetworkLogo from '@/components/NetworkLogo';
 
 export default function BulkDataPage() {
   const { profile, refreshProfile } = useAuth();
+  const { plans: liveDataPlans } = useLiveDataPlans();
 
   const [selectedNetworkId, setSelectedNetworkId] = useState<number>(1);
   const [selectedPlanId, setSelectedPlanId] = useState<string>('mtn-sme-1gb');
@@ -17,8 +19,8 @@ export default function BulkDataPage() {
   const [dispenseProgress, setDispenseProgress] = useState<string | null>(null);
 
   const availablePlans = useMemo(() => {
-    return CURATED_DATA_PLANS.filter((p) => p.networkId === selectedNetworkId);
-  }, [selectedNetworkId]);
+    return liveDataPlans.filter((p) => p.networkId === selectedNetworkId);
+  }, [liveDataPlans, selectedNetworkId]);
 
   const currentPlan = useMemo(() => {
     return availablePlans.find((p) => p.id === selectedPlanId) || availablePlans[0];
