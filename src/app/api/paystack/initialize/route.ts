@@ -22,26 +22,37 @@ export async function POST(req: NextRequest) {
     const txRef = reference || generateTxReference('PAY');
     let authoritativeAmount = Number(amount);
 
-    // Enforce authoritative server-side price (including admin-edited customPrices) for data purchases
+    // Enforce authoritative server-side price (including admin-edited customPrices & imported customPlans) for data purchases
     if (
       metadata?.type === 'service_purchase' &&
       (!metadata?.serviceType || metadata?.serviceType === 'data') &&
       metadata?.planId &&
       metadata?.networkId
     ) {
-      const matchedPlan = CURATED_DATA_PLANS.find(
+      let settings: Record<string, any> | null = null;
+      if (isFirebaseAdminConfigured()) {
+        try {
+          settings = await adminGetDoc('settings', 'general');
+        } catch {}
+      }
+      const extraPlans = Array.isArray(settings?.customPlans) ? settings.customPlans : [];
+      const matchedPlan = [...CURATED_DATA_PLANS, ...extraPlans].find(
         (p) => Number(p.planId) === Number(metadata.planId) && Number(p.networkId) === Number(metadata.networkId)
       );
       if (matchedPlan) {
+        const disabledSet = new Set(
+          Array.isArray(settings?.disabledPlanIds) ? settings.disabledPlanIds.map(String) : []
+        );
+        if (disabledSet.has(String(matchedPlan.id))) {
+          return NextResponse.json(
+            { status: false, message: 'This data bundle is currently unavailable. Please choose another plan.' },
+            { status: 400 }
+          );
+        }
         let sellingPrice = matchedPlan.sellingPrice;
-        if (isFirebaseAdminConfigured()) {
-          try {
-            const settings = await adminGetDoc('settings', 'general');
-            const customPrice = settings?.customPrices?.[matchedPlan.id];
-            if (typeof customPrice === 'number' && Number.isFinite(customPrice) && customPrice > 0) {
-              sellingPrice = Math.round(customPrice);
-            }
-          } catch {}
+        const customPrice = settings?.customPrices?.[String(matchedPlan.id)];
+        if (typeof customPrice === 'number' && Number.isFinite(customPrice) && customPrice > 0) {
+          sellingPrice = Math.round(customPrice);
         }
         authoritativeAmount = sellingPrice;
       }

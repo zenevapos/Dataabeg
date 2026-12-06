@@ -51,7 +51,10 @@ import {
   Bell,
   CheckCheck,
   Eye,
-  RotateCcw
+  EyeOff,
+  RotateCcw,
+  Trash2,
+  Download
 } from 'lucide-react';
 import {
   SupportConversation,
@@ -124,6 +127,26 @@ export default function AdminSalamPage() {
   const [savingPlanId, setSavingPlanId] = useState<string | null>(null);
   const [priceSaveMsg, setPriceSaveMsg] = useState<string | null>(null);
   const [priceSaveError, setPriceSaveError] = useState<string | null>(null);
+  // Live GladTidings Full Catalog Sync & Importer State
+  const [gtLivePlans, setGtLivePlans] = useState<
+    Array<{
+      planId: number;
+      networkId: number;
+      networkName: 'MTN' | 'AIRTEL' | 'GLO' | '9MOBILE';
+      planType: string;
+      size: string;
+      validity: string;
+      apiPrice: number;
+      standardPrice: number;
+    }>
+  >([]);
+  const [isLoadingGtPlans, setIsLoadingGtPlans] = useState(false);
+  const [gtFetchedAt, setGtFetchedAt] = useState<string | null>(null);
+  const [showGtBrowser, setShowGtBrowser] = useState(false);
+  const [gtSearch, setGtSearch] = useState('');
+  const [gtNetworkFilter, setGtNetworkFilter] = useState<'ALL' | 'MTN' | 'AIRTEL' | 'GLO' | '9MOBILE'>('ALL');
+  const [gtImportSellPrices, setGtImportSellPrices] = useState<Record<number, string>>({});
+  const [importingGtPlanId, setImportingGtPlanId] = useState<number | null>(null);
 
   // Firestore Data State
   const [orders, setOrders] = useState<Transaction[]>([]);
@@ -516,6 +539,253 @@ export default function AdminSalamPage() {
       setTimeout(() => setPriceSaveMsg(null), 4000);
     } catch (err: unknown) {
       setPriceSaveError(err instanceof Error ? err.message : 'Network error resetting prices.');
+    } finally {
+      setIsSavingPrices(false);
+      setSavingPlanId(null);
+    }
+  };
+
+  const handleFetchGladTidingsPlans = async (openBrowser: boolean = false) => {
+    if (!isEmailAdmin || !user) {
+      setPriceSaveError('Only authorized DataAbeg admins can sync live GladTidings prices.');
+      return;
+    }
+    setIsLoadingGtPlans(true);
+    setPriceSaveError(null);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/gladtidings-plans', {
+        headers: { Authorization: `Bearer ${idToken}` }
+      });
+      const data = await res.json();
+      if (!res.ok || !data.status) {
+        setPriceSaveError(data.msg || 'Could not fetch live GladTidings catalog.');
+        return;
+      }
+      setGtLivePlans(Array.isArray(data.plans) ? data.plans : []);
+      setGtFetchedAt(data.fetchedAt || new Date().toISOString());
+      if (openBrowser) setShowGtBrowser(true);
+      setPriceSaveMsg(`Loaded ${data.count || 0} live GladTidings plans with current API wholesale costs.`);
+      setTimeout(() => setPriceSaveMsg(null), 5000);
+    } catch (err: unknown) {
+      setPriceSaveError(err instanceof Error ? err.message : 'Network error loading GladTidings catalog.');
+    } finally {
+      setIsLoadingGtPlans(false);
+    }
+  };
+
+  const handleApplyGladTidingsCostSync = async (keepMargin: boolean) => {
+    if (!isEmailAdmin || !user || gtCostDiffs.length === 0) return;
+    setIsSavingPrices(true);
+    setSavingPlanId('SYNC_COSTS');
+    setPriceSaveError(null);
+    setPriceSaveMsg(null);
+    try {
+      const customCostPayload: Record<string, number> = {};
+      const customSellPayload: Record<string, number> = {};
+      for (const diff of gtCostDiffs) {
+        customCostPayload[String(diff.plan.id)] = diff.liveApiPrice;
+        if (keepMargin) {
+          const delta = diff.liveApiPrice - diff.plan.savedCostPrice;
+          customSellPayload[String(diff.plan.id)] = Math.max(
+            diff.liveApiPrice + 30,
+            diff.plan.savedSellingPrice + delta
+          );
+        }
+      }
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/plan-prices', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          mode: 'merge',
+          customCostPrices: customCostPayload,
+          customPrices: customSellPayload
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.status) {
+        setPriceSaveError(data.msg || 'Failed to sync GladTidings API costs.');
+        return;
+      }
+      invalidateAdminSettingsCache();
+      setAdminSettings((prev) => ({
+        ...prev,
+        customPrices: data.customPrices || {},
+        customCostPrices: data.customCostPrices || {},
+        customPlans: data.customPlans || prev.customPlans || [],
+        disabledPlanIds: data.disabledPlanIds || prev.disabledPlanIds || [],
+        pricesUpdatedBy: data.pricesUpdatedBy,
+        pricesUpdatedAt: data.pricesUpdatedAt
+      }));
+      setPriceSaveMsg(
+        keepMargin
+          ? `Synced ${gtCostDiffs.length} live GladTidings API costs and adjusted selling prices to protect margins!`
+          : `Synced ${gtCostDiffs.length} live GladTidings API costs!`
+      );
+      setTimeout(() => setPriceSaveMsg(null), 5000);
+    } catch (err: unknown) {
+      setPriceSaveError(err instanceof Error ? err.message : 'Network error syncing costs.');
+    } finally {
+      setIsSavingPrices(false);
+      setSavingPlanId(null);
+    }
+  };
+
+  const handleImportGladTidingsPlan = async (gtPlan: {
+    planId: number;
+    networkId: number;
+    networkName: 'MTN' | 'AIRTEL' | 'GLO' | '9MOBILE';
+    planType: string;
+    size: string;
+    validity: string;
+    apiPrice: number;
+  }) => {
+    if (!isEmailAdmin || !user) return;
+    const defaultSuggestedSell =
+      gtPlan.apiPrice < 300
+        ? gtPlan.apiPrice + 50
+        : gtPlan.apiPrice < 1000
+          ? Math.ceil((gtPlan.apiPrice * 1.15) / 10) * 10
+          : Math.ceil((gtPlan.apiPrice * 1.12) / 50) * 50;
+    const rawSell = gtImportSellPrices[gtPlan.planId];
+    const sellingPrice = rawSell !== undefined && rawSell !== '' ? Math.round(Number(rawSell)) : defaultSuggestedSell;
+    if (!Number.isFinite(sellingPrice) || sellingPrice < 50) {
+      setPriceSaveError('Enter a valid selling price (at least ₦50).');
+      return;
+    }
+
+    setImportingGtPlanId(gtPlan.planId);
+    setPriceSaveError(null);
+    setPriceSaveMsg(null);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/plan-prices', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          mode: 'add_plan',
+          plan: {
+            planId: gtPlan.planId,
+            networkId: gtPlan.networkId,
+            networkName: gtPlan.networkName,
+            planType: gtPlan.planType,
+            size: gtPlan.size,
+            validity: gtPlan.validity,
+            costPrice: gtPlan.apiPrice,
+            sellingPrice,
+            name: `${gtPlan.networkName} ${gtPlan.size} ${gtPlan.planType}`
+          }
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.status) {
+        setPriceSaveError(data.msg || 'Could not import plan.');
+        return;
+      }
+      invalidateAdminSettingsCache();
+      setAdminSettings((prev) => ({
+        ...prev,
+        customPrices: data.customPrices || {},
+        customCostPrices: data.customCostPrices || {},
+        customPlans: data.customPlans || [],
+        disabledPlanIds: data.disabledPlanIds || [],
+        pricesUpdatedBy: data.pricesUpdatedBy,
+        pricesUpdatedAt: data.pricesUpdatedAt
+      }));
+      setPriceSaveMsg(data.msg || 'Plan imported live to DataAbeg!');
+      setTimeout(() => setPriceSaveMsg(null), 5000);
+    } catch (err: unknown) {
+      setPriceSaveError(err instanceof Error ? err.message : 'Network error importing plan.');
+    } finally {
+      setImportingGtPlanId(null);
+    }
+  };
+
+  const handleTogglePlanVisibility = async (planId: string, currentlyDisabled: boolean) => {
+    if (!isEmailAdmin || !user) return;
+    setIsSavingPrices(true);
+    setSavingPlanId(planId);
+    setPriceSaveError(null);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/plan-prices', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          mode: 'toggle_plan',
+          planId,
+          disabled: !currentlyDisabled
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.status) {
+        setPriceSaveError(data.msg || 'Could not update plan visibility.');
+        return;
+      }
+      invalidateAdminSettingsCache();
+      setAdminSettings((prev) => ({
+        ...prev,
+        disabledPlanIds: data.disabledPlanIds || [],
+        pricesUpdatedBy: data.pricesUpdatedBy,
+        pricesUpdatedAt: data.pricesUpdatedAt
+      }));
+      setPriceSaveMsg(data.msg || 'Updated plan visibility.');
+      setTimeout(() => setPriceSaveMsg(null), 4000);
+    } catch (err: unknown) {
+      setPriceSaveError(err instanceof Error ? err.message : 'Network error toggling plan.');
+    } finally {
+      setIsSavingPrices(false);
+      setSavingPlanId(null);
+    }
+  };
+
+  const handleDeleteCustomPlan = async (planId: string, planName: string) => {
+    if (!isEmailAdmin || !user) return;
+    if (typeof window !== 'undefined' && !window.confirm(`Remove imported plan "${planName}" from DataAbeg?`)) {
+      return;
+    }
+    setIsSavingPrices(true);
+    setSavingPlanId(planId);
+    setPriceSaveError(null);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/plan-prices', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({ mode: 'delete_plan', planId })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.status) {
+        setPriceSaveError(data.msg || 'Could not delete custom plan.');
+        return;
+      }
+      invalidateAdminSettingsCache();
+      setAdminSettings((prev) => ({
+        ...prev,
+        customPrices: data.customPrices || {},
+        customCostPrices: data.customCostPrices || {},
+        customPlans: data.customPlans || [],
+        disabledPlanIds: data.disabledPlanIds || [],
+        pricesUpdatedBy: data.pricesUpdatedBy,
+        pricesUpdatedAt: data.pricesUpdatedAt
+      }));
+      setPriceSaveMsg(data.msg || 'Custom plan removed.');
+      setTimeout(() => setPriceSaveMsg(null), 4000);
+    } catch (err: unknown) {
+      setPriceSaveError(err instanceof Error ? err.message : 'Network error deleting plan.');
     } finally {
       setIsSavingPrices(false);
       setSavingPlanId(null);
@@ -1136,16 +1406,32 @@ export default function AdminSalamPage() {
   });
   const maxDayRevenue = Math.max(...last7DaysData.map((d) => d.revenue), 1000);
 
-  // 6. Pricing Matrix Enriched Data (applies live admin custom overrides + real-time draft previews)
+  // 6. Pricing Matrix Enriched Data (applies live admin custom overrides, custom imported plans, visibility & real-time draft previews)
+  const curatedIdSet = new Set(CURATED_DATA_PLANS.map((p) => String(p.id)));
+  const disabledPlanIdSet = new Set(
+    Array.isArray(adminSettings.disabledPlanIds) ? adminSettings.disabledPlanIds.map(String) : []
+  );
+  const gtLiveByPlanId = new Map(gtLivePlans.map((p) => [Number(p.planId), p]));
   const liveCatalogPlans = applyCustomPlanPrices(
     CURATED_DATA_PLANS,
     adminSettings.customPrices,
-    adminSettings.customCostPrices
+    adminSettings.customCostPrices,
+    adminSettings.customPlans,
+    adminSettings.disabledPlanIds,
+    { includeDisabled: true }
   );
   const enrichedPlans = liveCatalogPlans.map((plan) => {
-    const basePlan = CURATED_DATA_PLANS.find((p) => p.id === plan.id) || plan;
-    const rawDraftSelling = draftSellingPrices[plan.id];
-    const rawDraftCost = draftCostPrices[plan.id];
+    const planKey = String(plan.id);
+    const basePlan =
+      CURATED_DATA_PLANS.find((p) => String(p.id) === planKey) ||
+      (adminSettings.customPlans || []).find((p) => String(p.id) === planKey) ||
+      plan;
+    const isCustomImported = !curatedIdSet.has(planKey);
+    const isDisabled = disabledPlanIdSet.has(planKey);
+    const gtLiveMatch = gtLiveByPlanId.get(Number(plan.planId));
+
+    const rawDraftSelling = draftSellingPrices[planKey];
+    const rawDraftCost = draftCostPrices[planKey];
     const parsedDraftSelling = rawDraftSelling !== undefined && rawDraftSelling !== '' ? Number(rawDraftSelling) : NaN;
     const parsedDraftCost = rawDraftCost !== undefined && rawDraftCost !== '' ? Number(rawDraftCost) : NaN;
 
@@ -1159,11 +1445,11 @@ export default function AdminSalamPage() {
         : plan.costPrice;
 
     const isCustomSelling =
-      typeof adminSettings.customPrices?.[plan.id] === 'number' &&
-      adminSettings.customPrices[plan.id] !== basePlan.sellingPrice;
+      typeof adminSettings.customPrices?.[planKey] === 'number' &&
+      adminSettings.customPrices[planKey] !== basePlan.sellingPrice;
     const isCustomCost =
-      typeof adminSettings.customCostPrices?.[plan.id] === 'number' &&
-      adminSettings.customCostPrices[plan.id] !== basePlan.costPrice;
+      typeof adminSettings.customCostPrices?.[planKey] === 'number' &&
+      adminSettings.customCostPrices[planKey] !== basePlan.costPrice;
     const isDirty = rawDraftSelling !== undefined || rawDraftCost !== undefined;
 
     const profitPerUnit = effectiveSellingPrice - effectiveCostPrice;
@@ -1197,6 +1483,9 @@ export default function AdminSalamPage() {
       defaultSellingPrice: basePlan.sellingPrice,
       defaultCostPrice: basePlan.costPrice,
       isCustomPrice: isCustomSelling || isCustomCost,
+      isCustomImported,
+      isDisabled,
+      liveApiPrice: gtLiveMatch ? gtLiveMatch.apiPrice : null,
       isDirty,
       profitPerUnit,
       marginPercent,
@@ -1208,6 +1497,31 @@ export default function AdminSalamPage() {
       realizedProfit
     };
   });
+
+  // Live GladTidings cost changes detected across active catalog
+  const gtCostDiffs = enrichedPlans
+    .filter((p) => p.liveApiPrice !== null && p.liveApiPrice !== p.savedCostPrice)
+    .map((p) => ({
+      plan: p,
+      liveApiPrice: p.liveApiPrice as number,
+      delta: (p.liveApiPrice as number) - p.savedCostPrice
+    }));
+
+  const existingCatalogPlanIds = new Set(enrichedPlans.map((p) => `${p.networkId}:${Number(p.planId)}`));
+  const filteredGtLivePlans = gtLivePlans
+    .filter((p) => {
+      if (gtNetworkFilter !== 'ALL' && p.networkName !== gtNetworkFilter) return false;
+      const q = gtSearch.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        String(p.planId).includes(q) ||
+        p.size.toLowerCase().includes(q) ||
+        p.planType.toLowerCase().includes(q) ||
+        p.validity.toLowerCase().includes(q) ||
+        p.networkName.toLowerCase().includes(q)
+      );
+    })
+    .slice(0, 80);
 
   const avgPlanProfit = Math.round(enrichedPlans.reduce((s, p) => s + p.profitPerUnit, 0) / enrichedPlans.length);
   const avgPlanMargin = (enrichedPlans.reduce((s, p) => s + p.marginPercent, 0) / enrichedPlans.length).toFixed(1);
@@ -3791,8 +4105,42 @@ export default function AdminSalamPage() {
                     Avg Margin: {avgPlanMargin}%
                   </span>
                   <span className="text-xs font-bold px-3 py-1.5 rounded-full bg-indigo-50 text-[#4f46e5] border border-indigo-200 font-space">
-                    {CURATED_DATA_PLANS.length} Active Bundles
+                    {enrichedPlans.filter((p) => !p.isDisabled).length} Active / {enrichedPlans.length} Total Bundles
                   </span>
+                  {isEmailAdmin && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isLoadingGtPlans}
+                        onClick={() => handleFetchGladTidingsPlans(false)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isLoadingGtPlans ? 'animate-spin' : ''}`} />
+                        <span>{isLoadingGtPlans ? 'Syncing GladTidings...' : 'Sync Live GladTidings Costs'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isLoadingGtPlans}
+                        onClick={() => {
+                          if (gtLivePlans.length === 0) {
+                            handleFetchGladTidingsPlans(true);
+                          } else {
+                            setShowGtBrowser((prev) => !prev);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-[#4f46e5] border border-indigo-200 text-xs font-bold transition-all cursor-pointer disabled:opacity-60"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>
+                          {showGtBrowser
+                            ? 'Hide GladTidings Catalog'
+                            : gtLivePlans.length > 0
+                              ? `Import Any Plan (${gtLivePlans.length} Live)`
+                              : 'Import Any GladTidings Plan'}
+                        </span>
+                      </button>
+                    </>
+                  )}
                   {isEmailAdmin && pendingPriceEditIds.length > 0 && (
                     <button
                       type="button"
@@ -3858,6 +4206,210 @@ export default function AdminSalamPage() {
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
                   <span>{priceSaveError}</span>
+                </div>
+              )}
+
+              {/* Live GladTidings API Cost Changes Alert */}
+              {isEmailAdmin && gtCostDiffs.length > 0 && (
+                <div className="p-4 rounded-xl bg-amber-50/90 border border-amber-200 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-extrabold text-amber-900 flex items-center gap-1.5">
+                        <Zap className="w-4 h-4 text-amber-600" />
+                        <span>
+                          {gtCostDiffs.length} Bundle{gtCostDiffs.length === 1 ? '' : 's'} Changed Wholesale Cost on GladTidings!
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-amber-800/80 mt-0.5">
+                        GladTidings updated their live API prices. Apply the new wholesale costs in 1 click (and optionally shift selling prices to keep your profit margin intact).
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isSavingPrices}
+                        onClick={() => handleApplyGladTidingsCostSync(false)}
+                        className="px-3 py-1.5 rounded-lg bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        Update Costs Only
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSavingPrices}
+                        onClick={() => handleApplyGladTidingsCostSync(true)}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shadow-xs cursor-pointer disabled:opacity-60"
+                      >
+                        {savingPlanId === 'SYNC_COSTS' ? 'Syncing...' : 'Sync Costs + Protect Margins'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {gtCostDiffs.map((d) => (
+                      <div key={String(d.plan.id)} className="px-3 py-2 rounded-lg bg-white/90 border border-amber-200/80 flex items-center justify-between gap-2 text-[11px]">
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 truncate">{d.plan.name}</div>
+                          <div className="text-[10px] text-slate-500 font-mono">Plan ID {d.plan.planId}</div>
+                        </div>
+                        <div className="text-right shrink-0 font-mono">
+                          <span className="text-slate-400 line-through">₦{d.plan.savedCostPrice}</span>{' '}
+                          <span className="font-extrabold text-amber-900">₦{d.liveApiPrice}</span>
+                          <div className={`text-[10px] font-bold ${d.delta > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                            {d.delta > 0 ? `+₦${d.delta}` : `-₦${Math.abs(d.delta)}`}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Full Live GladTidings Catalog Browser & Importer (Admin-Only) */}
+              {isEmailAdmin && showGtBrowser && (
+                <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 border border-indigo-200/80 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                        <Download className="w-4 h-4 text-[#4f46e5]" />
+                        <span>Live GladTidings Full Catalog ({gtLivePlans.length} Plans Available)</span>
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Search any MTN, Airtel, Glo, or 9mobile plan directly from GladTidings&apos; live API, set your selling price, and publish it straight to DataAbeg.
+                        {gtFetchedAt && ` Synced ${new Date(gtFetchedAt).toLocaleTimeString()}.`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowGtBrowser(false)}
+                      className="text-xs font-bold text-slate-500 hover:text-slate-800 px-2.5 py-1 rounded-lg bg-white border border-slate-200 cursor-pointer self-start sm:self-auto"
+                    >
+                      Close Browser
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-center gap-2.5">
+                    <div className="relative w-full sm:w-80">
+                      <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        value={gtSearch}
+                        onChange={(e) => setGtSearch(e.target.value)}
+                        placeholder="Search by Plan ID (e.g. 752), size (2GB), or SME/SPECIAL..."
+                        className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs outline-none focus:border-[#4f46e5]"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto">
+                      {(['ALL', 'MTN', 'AIRTEL', 'GLO', '9MOBILE'] as const).map((net) => (
+                        <button
+                          key={net}
+                          type="button"
+                          onClick={() => setGtNetworkFilter(net)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer whitespace-nowrap ${
+                            gtNetworkFilter === net
+                              ? 'bg-[#4f46e5] text-white'
+                              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {net === 'ALL' ? 'All Networks' : net}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="max-h-96 overflow-y-auto rounded-xl border border-slate-200 bg-white">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
+                        <tr>
+                          <th className="px-3 py-2.5">Plan ID</th>
+                          <th className="px-3 py-2.5">Network &amp; Type</th>
+                          <th className="px-3 py-2.5">Size &amp; Validity</th>
+                          <th className="px-3 py-2.5">GladTidings API Cost</th>
+                          <th className="px-3 py-2.5">Set Selling Price</th>
+                          <th className="px-3 py-2.5 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredGtLivePlans.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-8 text-center text-slate-400">
+                              No GladTidings plans matched your search.
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredGtLivePlans.map((gt) => {
+                            const suggested =
+                              gt.apiPrice < 300
+                                ? gt.apiPrice + 50
+                                : gt.apiPrice < 1000
+                                  ? Math.ceil((gt.apiPrice * 1.15) / 10) * 10
+                                  : Math.ceil((gt.apiPrice * 1.12) / 50) * 50;
+                            const sellVal = gtImportSellPrices[gt.planId] ?? String(suggested);
+                            const previewProfit = (Number(sellVal) || 0) - gt.apiPrice;
+                            const alreadyInCatalog = existingCatalogPlanIds.has(`${gt.networkId}:${gt.planId}`);
+
+                            return (
+                              <tr key={`${gt.networkId}-${gt.planId}`} className="hover:bg-slate-50/80">
+                                <td className="px-3 py-2 font-mono font-bold text-slate-700">{gt.planId}</td>
+                                <td className="px-3 py-2">
+                                  <div className="font-bold text-slate-900">{gt.networkName}</div>
+                                  <div className="text-[10px] text-slate-500">{gt.planType}</div>
+                                </td>
+                                <td className="px-3 py-2">
+                                  <div className="font-bold text-slate-800">{gt.size}</div>
+                                  <div className="text-[10px] text-slate-500">{gt.validity}</div>
+                                </td>
+                                <td className="px-3 py-2 font-mono font-bold text-slate-700">
+                                  ₦{gt.apiPrice.toLocaleString()}
+                                </td>
+                                <td className="px-3 py-2">
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="number"
+                                      min={50}
+                                      max={500000}
+                                      value={sellVal}
+                                      onChange={(e) =>
+                                        setGtImportSellPrices((prev) => ({
+                                          ...prev,
+                                          [gt.planId]: e.target.value
+                                        }))
+                                      }
+                                      className="w-24 px-2 py-1 rounded-lg border border-indigo-200 bg-indigo-50/40 focus:bg-white focus:border-[#4f46e5] outline-none font-bold font-space text-xs text-[#4f46e5]"
+                                    />
+                                    <span className={`text-[10px] font-bold ${previewProfit > 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                                      {previewProfit >= 0 ? `+₦${previewProfit}` : `-₦${Math.abs(previewProfit)}`}
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2 text-right">
+                                  <button
+                                    type="button"
+                                    disabled={importingGtPlanId === gt.planId}
+                                    onClick={() => handleImportGladTidingsPlan(gt)}
+                                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition-all disabled:opacity-60 ${
+                                      alreadyInCatalog
+                                        ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
+                                        : 'bg-[#4f46e5] hover:bg-[#4338ca] text-white'
+                                    }`}
+                                  >
+                                    {importingGtPlanId === gt.planId
+                                      ? 'Saving...'
+                                      : alreadyInCatalog
+                                        ? 'Update Price'
+                                        : '+ Add to App'}
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  {gtLivePlans.length > 80 && (
+                    <p className="text-[10px] text-slate-400">
+                      Showing top 80 matching plans. Type a Plan ID, size (e.g. &quot;1GB&quot;, &quot;5GB&quot;), or pick a network above to narrow down all {gtLivePlans.length} live GladTidings plans.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -4055,9 +4607,11 @@ export default function AdminSalamPage() {
                           <tr
                             key={plan.id}
                             className={`transition-colors ${
-                              plan.isDirty
-                                ? 'bg-indigo-50/40 hover:bg-indigo-50/70'
-                                : 'hover:bg-slate-50/70'
+                              plan.isDisabled
+                                ? 'bg-slate-100/80 opacity-60 hover:opacity-90'
+                                : plan.isDirty
+                                  ? 'bg-indigo-50/40 hover:bg-indigo-50/70'
+                                  : 'hover:bg-slate-50/70'
                             }`}
                           >
                             {/* Network */}
@@ -4072,6 +4626,16 @@ export default function AdminSalamPage() {
                             <td className="px-4 py-3.5">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="font-bold text-slate-800">{plan.name}</span>
+                                {plan.isDisabled && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-slate-200 text-slate-700 text-[9px] font-extrabold">
+                                    Hidden
+                                  </span>
+                                )}
+                                {plan.isCustomImported && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-blue-100 text-blue-800 text-[9px] font-extrabold">
+                                    Imported
+                                  </span>
+                                )}
                                 {plan.isCustomPrice && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[9px] font-extrabold">
                                     Custom
@@ -4229,7 +4793,7 @@ export default function AdminSalamPage() {
                               </div>
                             </td>
 
-                            {/* Admin-Only Save / Reset Actions */}
+                            {/* Admin-Only Save / Hide / Reset / Delete Actions */}
                             {isEmailAdmin && (
                               <td className="px-4 py-3.5 text-right whitespace-nowrap">
                                 <div className="inline-flex items-center justify-end gap-1.5">
@@ -4246,7 +4810,20 @@ export default function AdminSalamPage() {
                                     <Save className="w-3 h-3" />
                                     <span>{savingPlanId === String(plan.id) ? '...' : 'Save'}</span>
                                   </button>
-                                  {plan.isCustomPrice && (
+                                  <button
+                                    type="button"
+                                    disabled={isSavingPrices}
+                                    onClick={() => handleTogglePlanVisibility(String(plan.id), plan.isDisabled)}
+                                    title={plan.isDisabled ? 'Show this plan to customers' : 'Hide this plan from customers'}
+                                    className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                      plan.isDisabled
+                                        ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                                        : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    {plan.isDisabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                                  </button>
+                                  {plan.isCustomPrice && !plan.isCustomImported && (
                                     <button
                                       type="button"
                                       disabled={isSavingPrices}
@@ -4255,6 +4832,17 @@ export default function AdminSalamPage() {
                                       className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors cursor-pointer"
                                     >
                                       <RotateCcw className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  {plan.isCustomImported && (
+                                    <button
+                                      type="button"
+                                      disabled={isSavingPrices}
+                                      onClick={() => handleDeleteCustomPlan(String(plan.id), plan.name)}
+                                      title="Remove imported custom plan"
+                                      className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 transition-colors cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
                                     </button>
                                   )}
                                 </div>

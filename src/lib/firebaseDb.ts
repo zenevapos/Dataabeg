@@ -13,7 +13,7 @@ import {
   onSnapshot
 } from 'firebase/firestore';
 import { db } from './firebase';
-import { Transaction } from './types';
+import { Transaction, DataPlan } from './types';
 
 export interface AdminSettings {
   smeplugApiKey: string;
@@ -35,6 +35,8 @@ export interface AdminSettings {
   smartcashAccountName?: string;
   customPrices?: Record<string, number>;
   customCostPrices?: Record<string, number>;
+  customPlans?: DataPlan[];
+  disabledPlanIds?: string[];
   pricesUpdatedBy?: string;
   pricesUpdatedAt?: string;
 }

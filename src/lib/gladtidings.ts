@@ -132,6 +132,7 @@ async function gladtidingsRequest(
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       });
       res.on('end', () => {
+        
         const status = res.statusCode ?? 0;
         const rawText = Buffer.concat(chunks).toString('utf8');
         const json = safeParseJson(rawText, status);
@@ -753,6 +754,133 @@ export class GladTidingsClient {
       return {
         status: false,
         msg: `Cable activation error: ${errorMsg}`
+      };
+    }
+  }
+
+  /**
+   * Fetches the full live GladTidings data plan catalog from GET /api/user/
+   * Deduplicated by dataplan_id with exact live API wholesale prices.
+   */
+  async getLiveDataPlans(): Promise<{
+    status: boolean;
+    msg?: string;
+    plans: Array<{
+      planId: number;
+      networkId: number;
+      networkName: 'MTN' | 'AIRTEL' | 'GLO' | '9MOBILE';
+      planType: string;
+      size: string;
+      validity: string;
+      apiPrice: number;
+      standardPrice: number;
+    }>;
+  }> {
+    if (!this.isConfigured()) {
+      return { status: false, msg: 'GLADTIDINGS_API_TOKEN is not configured.', plans: [] };
+    }
+
+    try {
+      const res = await gladtidingsRequest(`${GLADTIDINGS_BASE_URL}/api/user/`, {
+        method: 'GET',
+        headers: this.getHeaders()
+      });
+
+      if (!res.ok || !res.json) {
+        return {
+          status: false,
+          msg: extractErrorMessage(res.json, `GladTidings returned HTTP ${res.status}`),
+          plans: []
+        };
+      }
+
+      const dp = res.json.Dataplans || {};
+      const dedup = new Map<
+        number,
+        {
+          planId: number;
+          networkId: number;
+          networkName: 'MTN' | 'AIRTEL' | 'GLO' | '9MOBILE';
+          planType: string;
+          size: string;
+          validity: string;
+          apiPrice: number;
+          standardPrice: number;
+        }
+      >();
+
+      const resolveNetwork = (
+        rawNet: unknown,
+        netKey: string
+      ): { id: number; name: 'MTN' | 'AIRTEL' | 'GLO' | '9MOBILE' } => {
+        const s = `${String(rawNet || '')} ${netKey}`.toUpperCase();
+        if (s.includes('AIRTEL')) return { id: 3, name: 'AIRTEL' };
+        if (s.includes('GLO')) return { id: 2, name: 'GLO' };
+        if (s.includes('9MOBILE') || s.includes('ETISALAT')) return { id: 6, name: '9MOBILE' };
+        return { id: 1, name: 'MTN' };
+      };
+
+      const ingest = (item: any, netKey: string) => {
+        if (!item || typeof item !== 'object') return;
+        const planId = Number(item.dataplan_id ?? item.id);
+        if (!Number.isFinite(planId) || planId <= 0) return;
+
+        const apiRaw = Number(item.api_price);
+        const stdRaw = Number(item.plan_amount);
+        const apiPrice =
+          Number.isFinite(apiRaw) && apiRaw > 0
+            ? Math.round(apiRaw)
+            : Number.isFinite(stdRaw) && stdRaw > 0
+              ? Math.round(stdRaw)
+              : 0;
+        const standardPrice =
+          Number.isFinite(stdRaw) && stdRaw > 0 ? Math.round(stdRaw) : apiPrice;
+
+        if (apiPrice <= 0) return;
+
+        const net = resolveNetwork(item.plan_network, netKey);
+        const size = String(item.plan || '').trim() || `Plan ${planId}`;
+        const validity = String(item.month_validate || '30 Days').trim();
+        const planType = String(item.plan_type || 'SME').trim().toUpperCase();
+
+        // Keep first or more specific planType if already seen
+        if (!dedup.has(planId)) {
+          dedup.set(planId, {
+            planId,
+            networkId: net.id,
+            networkName: net.name,
+            planType,
+            size,
+            validity,
+            apiPrice,
+            standardPrice
+          });
+        }
+      };
+
+      for (const [netKey, val] of Object.entries(dp)) {
+        if (Array.isArray(val)) {
+          val.forEach((p) => ingest(p, netKey));
+        } else if (val && typeof val === 'object') {
+          for (const subArr of Object.values(val as Record<string, unknown>)) {
+            if (Array.isArray(subArr)) {
+              subArr.forEach((p) => ingest(p, netKey));
+            }
+          }
+        }
+      }
+
+      const plans = Array.from(dedup.values()).sort((a, b) => {
+        if (a.networkName !== b.networkName) return a.networkName.localeCompare(b.networkName);
+        return a.apiPrice - b.apiPrice;
+      });
+
+      return { status: true, plans };
+    } catch (err: unknown) {
+      return {
+        status: false,
+        msg: err instanceof Error ? err.message : 'Failed to fetch GladTidings catalog.',
+        plans: []
       };
     }
   }

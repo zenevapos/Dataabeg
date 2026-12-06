@@ -62,7 +62,15 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const curatedPlan = CURATED_DATA_PLANS.find(
+      // Load admin settings (custom imported plans, custom prices, disabled plans)
+      let settings: Record<string, any> | null = null;
+      try {
+        settings = await adminGetDoc('settings', 'general');
+      } catch {}
+
+      const extraPlans = Array.isArray(settings?.customPlans) ? settings.customPlans : [];
+      const allKnownPlans = [...CURATED_DATA_PLANS, ...extraPlans];
+      const curatedPlan = allKnownPlans.find(
         (p) => Number(p.planId) === planId && Number(p.networkId) === netId
       );
       if (!curatedPlan) {
@@ -72,15 +80,22 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const disabledSet = new Set(
+        Array.isArray(settings?.disabledPlanIds) ? settings.disabledPlanIds.map(String) : []
+      );
+      if (disabledSet.has(String(curatedPlan.id))) {
+        return NextResponse.json(
+          { status: false, msg: 'This data bundle is currently unavailable. Please choose another bundle.' },
+          { status: 400 }
+        );
+      }
+
       // Check if admin configured custom pricing in Firestore settings/general
       let sellingPrice = curatedPlan.sellingPrice;
-      try {
-        const settings = await adminGetDoc('settings', 'general');
-        const customPrice = settings?.customPrices?.[curatedPlan.id];
-        if (typeof customPrice === 'number' && Number.isFinite(customPrice) && customPrice > 0) {
-          sellingPrice = customPrice;
-        }
-      } catch {}
+      const customPrice = settings?.customPrices?.[String(curatedPlan.id)];
+      if (typeof customPrice === 'number' && Number.isFinite(customPrice) && customPrice > 0) {
+        sellingPrice = customPrice;
+      }
 
       chargeAmount = Math.round(sellingPrice * 100) / 100;
       resolvedPlanName = curatedPlan.name;

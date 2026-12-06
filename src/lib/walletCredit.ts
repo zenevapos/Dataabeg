@@ -320,19 +320,23 @@ export async function fulfillServicePurchaseIdempotently(params: {
         airtime_type: 'VTU'
       });
     } else {
-      // Server-side authoritative price check (including admin-edited customPrices)
-      const matchedPlan = CURATED_DATA_PLANS.find(
+      // Server-side authoritative price check (including admin-edited customPrices & imported customPlans)
+      let settings: Record<string, any> | null = null;
+      if (useAdmin) {
+        try {
+          settings = await adminGetDoc('settings', 'general');
+        } catch {}
+      }
+      const extraPlans = Array.isArray(settings?.customPlans) ? settings.customPlans : [];
+      const matchedPlan = [...CURATED_DATA_PLANS, ...extraPlans].find(
         (p) => Number(p.planId) === Number(metadata.planId) && Number(p.networkId) === Number(metadata.networkId)
       );
       let requiredPrice = matchedPlan ? matchedPlan.sellingPrice : 0;
-      if (matchedPlan && useAdmin) {
-        try {
-          const settings = await adminGetDoc('settings', 'general');
-          const customPrice = settings?.customPrices?.[matchedPlan.id];
-          if (typeof customPrice === 'number' && Number.isFinite(customPrice) && customPrice > 0) {
-            requiredPrice = Math.round(customPrice);
-          }
-        } catch {}
+      if (matchedPlan) {
+        const customPrice = settings?.customPrices?.[String(matchedPlan.id)];
+        if (typeof customPrice === 'number' && Number.isFinite(customPrice) && customPrice > 0) {
+          requiredPrice = Math.round(customPrice);
+        }
       }
 
       if (requiredPrice > 0 && amountInNaira + 0.01 < requiredPrice) {
