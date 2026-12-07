@@ -195,8 +195,8 @@ export default function AdminSalamPage() {
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
 
   // Native Push Notification Blast State
-  const [pushTitle, setPushTitle] = useState('🔥 NEW MTN 1GB Awoof @ ₦370!');
-  const [pushBody, setPushBody] = useState('Fresh MTN Awoof deals just dropped: 1GB (1 Day) ₦370, 500MB (7 Days) ₦250, and 2GB (30 Days) ₦495. Tap to buy in 5 seconds!');
+  const [pushTitle, setPushTitle] = useState('🔥 MTN 1GB Awoof (2 Days) @ ₦420!');
+  const [pushBody, setPushBody] = useState('Live MTN deals on DataAbeg: 500MB (7 Days) ₦250, 1GB (2 Days) ₦420, 1GB SME (7 Days) ₦440, and 4GB (2 Days) ₦1,100. Tap to buy in 5 seconds!');
   const [pushUrl, setPushUrl] = useState('/dashboard/data');
   const [pushAlsoUpdateBanner, setPushAlsoUpdateBanner] = useState(true);
   const [isSendingPushBlast, setIsSendingPushBlast] = useState(false);
@@ -3777,21 +3777,21 @@ export default function AdminSalamPage() {
                 <div className="flex flex-wrap gap-2">
                   {[
                     {
-                      label: 'MTN 1GB Awoof ₦370',
-                      title: '🔥 NEW MTN 1GB Awoof @ ₦370!',
-                      body: 'New 1-Day MTN 1GB Awoof bundle is live for just ₦370! Delivered in 5 seconds on DataAbeg.',
+                      label: 'MTN 1GB Awoof ₦420',
+                      title: '🔥 MTN 1GB Awoof (2 Days) @ ₦420!',
+                      body: 'Verified 2-Day MTN 1GB Awoof is live for ₦420 — plus 500MB (7 Days) at ₦250! Delivered in 5 seconds on DataAbeg.',
                       url: '/dashboard/data'
                     },
                     {
-                      label: 'MTN 2GB 30-Day ₦495',
-                      title: '⚡ Mega Deal: MTN 2GB (30 Days) @ ₦495!',
-                      body: 'Grab 2GB MTN Awoof valid for 30 full days at ₦495 — plus 500MB (7 Days) at ₦250. Tap now!',
+                      label: 'MTN 4GB–8GB 2-Day Awoof',
+                      title: '⚡ Heavy 2-Day Awoof: 4GB ₦1,100 • 8GB ₦1,950!',
+                      body: 'Stream and browse heavy with MTN 2-Day Awoof: 4GB ₦1,100, 5GB ₦1,300, 6.5GB ₦1,620, and 8GB ₦1,950. Tap now!',
                       url: '/dashboard/data'
                     },
                     {
-                      label: 'MTN 1GB Loan-Line ₦430',
-                      title: '✅ MTN 1GB 30-Day Works on Loan Lines!',
-                      body: 'Owe MTN airtime? Our ₦430 1GB 30-Day Awoof bundle still delivers cleanly to your line!',
+                      label: 'MTN 1GB SME 7-Day ₦440',
+                      title: '✅ MTN 1GB Weekly SME Now ₦440!',
+                      body: 'Stay online all week! Grab MTN 1GB SME (7 Days) at ₦440 or 1.5GB CG (2 Days) at ₦650 on DataAbeg.',
                       url: '/dashboard/data'
                     }
                   ].map((tpl) => (

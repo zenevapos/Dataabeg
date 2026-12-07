@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { X, Zap, ArrowRight, Sparkles, Clock } from 'lucide-react';
 import NetworkLogo from '@/components/NetworkLogo';
 
-const DISMISS_KEY = 'dataabeg_mtn_awoof_popup_v2';
+const DISMISS_KEY = 'dataabeg_mtn_awoof_popup_v3';
 
 export default function AwoofPromoPopup() {
   const pathname = usePathname();
@@ -55,16 +55,16 @@ export default function AwoofPromoPopup() {
     },
     {
       size: '1.0GB',
-      validity: '1 Day',
-      price: '₦370',
-      tag: 'NEW DROP',
+      validity: '2 Days',
+      price: '₦420',
+      tag: 'HOT DEAL',
       highlight: true
     },
     {
-      size: '2.0GB',
-      validity: '30 Days',
-      price: '₦495',
-      tag: 'BEST VALUE'
+      size: '4.0GB',
+      validity: '2 Days',
+      price: '₦1,100',
+      tag: 'MEGA AWOOF'
     }
   ];
 
@@ -105,10 +105,10 @@ export default function AwoofPromoPopup() {
                 id="awoof-popup-title"
                 className="text-xl font-black tracking-tight font-space leading-tight"
               >
-                MTN 1GB Awoof Now <span className="text-amber-300">₦370</span>!
+                MTN 1GB Awoof Now <span className="text-amber-300">₦420</span>!
               </h2>
               <p className="text-xs text-indigo-100/90 mt-1">
-                Fresh wholesale Awoof bundles just dropped — delivered in 5 seconds.
+                Verified 2-Day &amp; Weekly MTN bundles live — delivered in 5 seconds.
               </p>
             </div>
           </div>
@@ -148,7 +148,7 @@ export default function AwoofPromoPopup() {
           <div className="flex items-center gap-2 text-[11px] text-slate-600 bg-emerald-50/70 border border-emerald-200/70 rounded-xl px-3.5 py-2.5">
             <Zap className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>
-              Also live: <strong className="text-slate-900">Airtel 1GB Daily (₦320)</strong>, <strong className="text-slate-900">MTN 4GB 2-Day (₦1,100)</strong> &amp; <strong className="text-slate-900">1GB 30-Day Loan-Line (₦430)</strong>!
+              Also live: <strong className="text-slate-900">MTN 1GB SME 7-Day (₦440)</strong>, <strong className="text-slate-900">MTN 1.5GB 2-Day (₦650)</strong> &amp; <strong className="text-slate-900">MTN 5GB 2-Day (₦1,300)</strong>!
             </span>
           </div>
 

@@ -112,23 +112,6 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
     savingsPercentage: 41
   },
   {
-    id: 'mtn-awoof-1gb-1day',
-    planId: 265,
-    networkId: 1,
-    networkName: 'MTN',
-    name: 'MTN 1.0GB Awoof (1 Day)',
-    category: 'SPECIAL',
-    categoryLabel: '⚡ NEW 1-Day Awoof',
-    size: '1.0GB',
-    sizeInMB: 1024,
-    validity: '1 Day',
-    costPrice: 320,
-    sellingPrice: 370,
-    retailPrice: 500,
-    isPopular: true,
-    savingsPercentage: 26
-  },
-  {
     id: 'mtn-awoof-1gb',
     planId: 808,
     networkId: 1,
@@ -142,24 +125,8 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
     costPrice: 370,
     sellingPrice: 420,
     retailPrice: 800,
-    savingsPercentage: 48
-  },
-  {
-    id: 'mtn-awoof-1gb-30days',
-    planId: 825,
-    networkId: 1,
-    networkName: 'MTN',
-    name: 'MTN 1.0GB Awoof 30-Day',
-    category: 'SPECIAL',
-    categoryLabel: '⚡ Works on Loan Lines',
-    size: '1.0GB',
-    sizeInMB: 1024,
-    validity: '30 Days',
-    costPrice: 360,
-    sellingPrice: 430,
-    retailPrice: 1000,
     isPopular: true,
-    savingsPercentage: 57
+    savingsPercentage: 48
   },
   {
     id: 'mtn-sme-1gb',
@@ -178,53 +145,21 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
     savingsPercentage: 44
   },
   {
-    id: 'mtn-awoof-2gb-1day',
-    planId: 303,
+    id: 'mtn-cg-1_5gb-2days',
+    planId: 540,
     networkId: 1,
     networkName: 'MTN',
-    name: 'MTN 2.0GB Awoof (1 Day)',
-    category: 'SPECIAL',
-    categoryLabel: '⚡ Awoof 1-Day Flash',
-    size: '2.0GB',
-    sizeInMB: 2048,
-    validity: '1 Day',
-    costPrice: 402,
-    sellingPrice: 470,
+    name: 'MTN 1.5GB CG (2 Days)',
+    category: 'CORPORATE_GIFTING',
+    categoryLabel: '⚡ NEW 2-Day CG',
+    size: '1.5GB',
+    sizeInMB: 1536,
+    validity: '2 Days',
+    costPrice: 579,
+    sellingPrice: 650,
     retailPrice: 1000,
-    savingsPercentage: 53
-  },
-  {
-    id: 'mtn-awoof-2gb-30days',
-    planId: 348,
-    networkId: 1,
-    networkName: 'MTN',
-    name: 'MTN 2.0GB Awoof 30-Day',
-    category: 'SPECIAL',
-    categoryLabel: '🔥 Mega Awoof Deal',
-    size: '2.0GB',
-    sizeInMB: 2048,
-    validity: '30 Days',
-    costPrice: 412,
-    sellingPrice: 495,
-    retailPrice: 1500,
     isPopular: true,
-    savingsPercentage: 67
-  },
-  {
-    id: 'mtn-awoof-2_5gb-1day',
-    planId: 790,
-    networkId: 1,
-    networkName: 'MTN',
-    name: 'MTN 2.5GB Awoof Daily',
-    category: 'SPECIAL',
-    categoryLabel: '⚡ Heavy Daily Awoof',
-    size: '2.5GB',
-    sizeInMB: 2560,
-    validity: '1 Day',
-    costPrice: 555,
-    sellingPrice: 640,
-    retailPrice: 1200,
-    savingsPercentage: 47
+    savingsPercentage: 35
   },
   {
     id: 'mtn-awoof-4gb-2days',
@@ -411,40 +346,6 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
     savingsPercentage: 48
   },
   {
-    id: 'airtel-sme-1gb-1day',
-    planId: 877,
-    networkId: 3,
-    networkName: 'AIRTEL',
-    name: 'Airtel 1.0GB SME Daily',
-    category: 'SME',
-    categoryLabel: '🚀 NEW Airtel SME',
-    size: '1.0GB',
-    sizeInMB: 1024,
-    validity: '1 Day',
-    costPrice: 270,
-    sellingPrice: 320,
-    retailPrice: 600,
-    isPopular: true,
-    savingsPercentage: 47
-  },
-  {
-    id: 'airtel-sme-2_5gb-2days',
-    planId: 878,
-    networkId: 3,
-    networkName: 'AIRTEL',
-    name: 'Airtel 2.5GB SME Flash',
-    category: 'SME',
-    categoryLabel: '🚀 NEW Airtel SME',
-    size: '2.5GB',
-    sizeInMB: 2560,
-    validity: '1–2 Days',
-    costPrice: 525,
-    sellingPrice: 600,
-    retailPrice: 1200,
-    isPopular: true,
-    savingsPercentage: 50
-  },
-  {
     id: 'airtel-cg-1_5gb',
     planId: 870,
     networkId: 3,
@@ -458,6 +359,7 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
     costPrice: 395,
     sellingPrice: 470,
     retailPrice: 1000,
+    isPopular: true,
     savingsPercentage: 53
   },
   {
@@ -487,11 +389,11 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
     size: '4.0GB',
     sizeInMB: 4096,
     validity: '30 Days',
-    costPrice: 2375,
-    sellingPrice: 2600,
+    costPrice: 2425,
+    sellingPrice: 2650,
     retailPrice: 4000,
     isPopular: true,
-    savingsPercentage: 35
+    savingsPercentage: 34
   },
   {
     id: 'airtel-sme-10gb',
@@ -537,7 +439,7 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
     size: '35.0GB',
     sizeInMB: 35840,
     validity: '30 Days',
-    costPrice: 9890,
+    costPrice: 9895,
     sellingPrice: 10700,
     retailPrice: 20000,
     savingsPercentage: 46
@@ -546,39 +448,6 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
   // ==========================================
   // --- GLO DATA PLANS (Glad Tidings Gateway) ---
   // ==========================================
-  {
-    id: 'glo-sme-500mb',
-    planId: 810,
-    networkId: 2,
-    networkName: 'GLO',
-    name: 'Glo 500MB SME',
-    category: 'SME',
-    categoryLabel: '🔥 Ultra Cheap Glo',
-    size: '500MB',
-    sizeInMB: 500,
-    validity: '1 Day',
-    costPrice: 96,
-    sellingPrice: 150,
-    retailPrice: 300,
-    savingsPercentage: 50
-  },
-  {
-    id: 'glo-sme-1gb',
-    planId: 811,
-    networkId: 2,
-    networkName: 'GLO',
-    name: 'Glo 1.0GB SME 1-Day',
-    category: 'SME',
-    categoryLabel: '⚡ Flash Deal ₦195',
-    size: '1.0GB',
-    sizeInMB: 1024,
-    validity: '1 Day',
-    costPrice: 195,
-    sellingPrice: 250,
-    retailPrice: 600,
-    isPopular: true,
-    savingsPercentage: 58
-  },
   {
     id: 'glo-cg-1gb-3days',
     planId: 632,
@@ -593,6 +462,7 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
     costPrice: 335,
     sellingPrice: 400,
     retailPrice: 800,
+    isPopular: true,
     savingsPercentage: 50
   },
   {
@@ -606,27 +476,11 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
     size: '1.0GB',
     sizeInMB: 1024,
     validity: '30 Days',
-    costPrice: 397,
+    costPrice: 400,
     sellingPrice: 470,
     retailPrice: 1000,
     isPopular: true,
     savingsPercentage: 53
-  },
-  {
-    id: 'glo-sme-3gb-1day',
-    planId: 812,
-    networkId: 2,
-    networkName: 'GLO',
-    name: 'Glo 3.0GB SME Flash',
-    category: 'SME',
-    categoryLabel: '🔥 Flash Deal ₦485',
-    size: '3.0GB',
-    sizeInMB: 3072,
-    validity: '1 Day',
-    costPrice: 485,
-    sellingPrice: 580,
-    retailPrice: 1500,
-    savingsPercentage: 61
   },
   {
     id: 'glo-cg-3gb-30days',
@@ -639,7 +493,7 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
     size: '3.0GB',
     sizeInMB: 3072,
     validity: '30 Days',
-    costPrice: 1191,
+    costPrice: 1200,
     sellingPrice: 1350,
     retailPrice: 2500,
     savingsPercentage: 46
@@ -668,11 +522,11 @@ export const CURATED_DATA_PLANS: DataPlan[] = [
     networkName: 'GLO',
     name: 'Glo 10.0GB CG Monthly',
     category: 'CORPORATE_GIFTING',
-    categoryLabel: '💼 Wholesale (₦397/GB)',
+    categoryLabel: '💼 Wholesale (₦400/GB)',
     size: '10.0GB',
     sizeInMB: 10240,
     validity: '30 Days',
-    costPrice: 3970,
+    costPrice: 4000,
     sellingPrice: 4400,
     retailPrice: 7500,
     isPopular: true,
