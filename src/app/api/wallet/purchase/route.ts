@@ -46,6 +46,8 @@ export async function POST(req: NextRequest) {
     let cleanPhone = '';
     let resolvedPlanName = '';
     let resolvedPlanSize = '';
+    let resolvedPlanId: number | string | undefined;
+    let resolvedCostPrice: number | undefined;
     let resolvedNetworkName = String(body.networkName || '').trim();
     let resolvedNetworkShort = String(body.network || '').trim();
 
@@ -97,7 +99,15 @@ export async function POST(req: NextRequest) {
         sellingPrice = customPrice;
       }
 
+      let apiCostPrice = curatedPlan.costPrice;
+      const customCost = settings?.customCostPrices?.[String(curatedPlan.id)];
+      if (typeof customCost === 'number' && Number.isFinite(customCost) && customCost > 0) {
+        apiCostPrice = customCost;
+      }
+
       chargeAmount = Math.round(sellingPrice * 100) / 100;
+      resolvedPlanId = curatedPlan.planId;
+      resolvedCostPrice = Math.round(apiCostPrice * 100) / 100;
       resolvedPlanName = curatedPlan.name;
       resolvedPlanSize = curatedPlan.size;
       resolvedNetworkShort = resolvedNetworkShort || curatedPlan.networkName;
@@ -270,6 +280,13 @@ export async function POST(req: NextRequest) {
       phoneNumber: cleanPhone || debit.phoneNumber || '',
       planName: resolvedPlanName,
       planSize: resolvedPlanSize,
+      ...(resolvedPlanId !== undefined ? { planId: resolvedPlanId } : {}),
+      ...(resolvedCostPrice !== undefined
+        ? {
+            costPrice: resolvedCostPrice,
+            grossProfit: Math.round((chargeAmount - resolvedCostPrice) * 100) / 100
+          }
+        : {}),
       amount: chargeAmount,
       amountPaid: chargeAmount,
       status: 'SUCCESS',

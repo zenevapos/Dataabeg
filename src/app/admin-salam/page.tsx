@@ -877,7 +877,7 @@ export default function AdminSalamPage() {
         return;
       }
       const idToken = await user.getIdToken();
-      const res = await fetch('/api/paystack/transactions?perPage=50', {
+      const res = await fetch('/api/paystack/transactions?perPage=100', {
         headers: { Authorization: `Bearer ${idToken}` },
         cache: 'no-store'
       });
@@ -1078,34 +1078,101 @@ export default function AdminSalamPage() {
   const sevenDaysAgo = now.getTime() - 7 * 24 * 60 * 60 * 1000;
   const thirtyDaysAgo = now.getTime() - 30 * 24 * 60 * 60 * 1000;
 
-  // 1. Helper to calculate profit for a transaction
+  // 1. Helper to calculate exact profit for a VTU transaction
+  const normalizeNetName = (raw?: string): string => {
+    const s = String(raw || '').toUpperCase().trim();
+    if (s.includes('MTN')) return 'MTN';
+    if (s.includes('AIRTEL')) return 'AIRTEL';
+    if (s.includes('GLO')) return 'GLO';
+    if (s.includes('9MOBILE') || s.includes('ETISALAT')) return '9MOBILE';
+    return s;
+  };
+
+  const allCatalogPlansForProfit = [
+    ...CURATED_DATA_PLANS,
+    ...(Array.isArray(adminSettings.customPlans) ? adminSettings.customPlans : [])
+  ];
+
   const getOrderProfit = (order: Transaction): number => {
     const amountPaid = order.amountPaid || order.amount || 0;
     if (amountPaid <= 0) return 0;
 
-    // Match plan in CURATED_DATA_PLANS
-    const plan = CURATED_DATA_PLANS.find((p) => {
-      if (order.planId && (String(order.planId) === String(p.planId) || String(order.planId) === String(p.id))) {
-        return true;
-      }
-      const orderNet = (order.network || order.networkName || '').toUpperCase();
-      if (orderNet && orderNet === p.networkName) {
-        if (order.planName && (order.planName.toLowerCase().includes(p.name.toLowerCase()) || p.name.toLowerCase().includes(order.planName.toLowerCase()))) {
-          return true;
-        }
-        if (order.planSize && (order.planSize.toLowerCase() === p.size.toLowerCase() || p.size.toLowerCase().includes(order.planSize.toLowerCase()))) {
-          return true;
-        }
-      }
-      return false;
-    });
-
-    if (plan && plan.costPrice && plan.costPrice < amountPaid) {
-      return amountPaid - plan.costPrice;
+    // 1. Use locked-in historical profit/cost saved on the order at purchase time (immune to future catalog edits)
+    const rawOrder = order as any;
+    if (typeof rawOrder.grossProfit === 'number' && Number.isFinite(rawOrder.grossProfit)) {
+      return Math.round(rawOrder.grossProfit * 100) / 100;
+    }
+    if (typeof rawOrder.costPrice === 'number' && Number.isFinite(rawOrder.costPrice) && rawOrder.costPrice > 0) {
+      return Math.round((amountPaid - rawOrder.costPrice) * 100) / 100;
     }
 
     if (order.serviceType === 'airtime' || (order.planName || '').toLowerCase().includes('airtime')) {
       return Math.round(amountPaid * 0.025);
+    }
+
+    // 2. Match exact planId first
+    let plan = order.planId
+      ? allCatalogPlansForProfit.find(
+          (p) => String(order.planId) === String(p.planId) || String(order.planId) === String(p.id)
+        )
+      : undefined;
+
+    // 3. Match normalized network + specific plan name/category (never let SME 30-Day match Awoof 2-Day)
+    const orderNet = normalizeNetName(order.network || order.networkName);
+    const netPlans = orderNet
+      ? allCatalogPlansForProfit.filter((p) => normalizeNetName(p.networkName) === orderNet)
+      : allCatalogPlansForProfit;
+
+    if (!plan && order.planName) {
+      const lowerName = order.planName.toLowerCase().trim();
+      const orderSizeNorm = String(order.planSize || '').toLowerCase().replace(/\s+/g, '');
+
+      // Exact name match
+      plan = netPlans.find((p) => p.name.toLowerCase().trim() === lowerName);
+
+      // Category-aware size + keyword match (SME vs Awoof vs CG vs Gifting)
+      if (!plan) {
+        const wantsSme = lowerName.includes('sme');
+        const wantsAwoof = lowerName.includes('awoof');
+        const wantsCg = lowerName.includes('cg') || lowerName.includes('corporate');
+        const wants30d = lowerName.includes('30-day') || lowerName.includes('30 day') || lowerName.includes('monthly');
+
+        plan = netPlans.find((p) => {
+          const pName = p.name.toLowerCase();
+          const pSize = p.size.toLowerCase().replace(/\s+/g, '');
+          const sizeOk = orderSizeNorm ? pSize === orderSizeNorm || lowerName.includes(pSize) : lowerName.includes(pSize);
+          if (!sizeOk) return false;
+          if (wantsSme && p.category !== 'SME' && p.category !== 'SME2' && !pName.includes('sme')) return false;
+          if (wantsAwoof && !pName.includes('awoof')) return false;
+          if (wantsCg && p.category !== 'CORPORATE_GIFTING') return false;
+          if (wants30d && !p.validity.toLowerCase().includes('30') && !pName.includes('30')) return false;
+          return true;
+        });
+
+        // Relax validity if still unmatched (e.g. historical "MTN 1.0GB SME 30-Day" → "MTN 1.0GB SME 7-Day" Plan 824 @ ₦390)
+        if (!plan) {
+          plan = netPlans.find((p) => {
+            const pName = p.name.toLowerCase();
+            const pSize = p.size.toLowerCase().replace(/\s+/g, '');
+            const sizeOk = orderSizeNorm ? pSize === orderSizeNorm || lowerName.includes(pSize) : lowerName.includes(pSize);
+            if (!sizeOk) return false;
+            if (wantsSme && p.category !== 'SME' && p.category !== 'SME2' && !pName.includes('sme')) return false;
+            if (wantsAwoof && !pName.includes('awoof')) return false;
+            if (wantsCg && p.category !== 'CORPORATE_GIFTING') return false;
+            return true;
+          });
+        }
+      }
+    }
+
+    // 4. Last-resort size match on the same network
+    if (!plan && order.planSize) {
+      const orderSizeNorm = order.planSize.toLowerCase().replace(/\s+/g, '');
+      plan = netPlans.find((p) => p.size.toLowerCase().replace(/\s+/g, '') === orderSizeNorm);
+    }
+
+    if (plan && plan.costPrice && plan.costPrice < amountPaid) {
+      return Math.round((amountPaid - plan.costPrice) * 100) / 100;
     }
 
     // Default VTU average margin ~14%
@@ -1118,10 +1185,14 @@ export default function AdminSalamPage() {
     o.network === 'Wallet' ||
     o.paymentMethod === 'ADMIN_MANUAL' ||
     String(o.reference || '').startsWith('FUND-') ||
-    String(o.reference || '').startsWith('ADJUST-');
+    String(o.reference || '').startsWith('ADJUST-') ||
+    String(o.reference || '').startsWith('REFUND-');
 
-  // Official Nigeria Paystack fee fallback (1.5% + ₦100 waived under ₦2,500, capped at ₦2,000)
+  // Merchant out-of-pocket Paystack fee (₦0 if Paystack passed fees to the customer!)
   const getPaystackTxFee = (tx: any): number => {
+    if (typeof tx?.merchantFee === 'number' && Number.isFinite(tx.merchantFee)) {
+      return Math.round(tx.merchantFee * 100) / 100;
+    }
     if (typeof tx?.fees === 'number' && Number.isFinite(tx.fees) && tx.fees > 0) {
       return Math.round(tx.fees * 100) / 100;
     }
@@ -1131,11 +1202,12 @@ export default function AdminSalamPage() {
     return Math.round(Math.min(rawFee, 2000) * 100) / 100;
   };
 
+  const allVtuOrders = orders.filter((o) => !isWalletFundingOrder(o));
   const successfulOrders = orders.filter((o) => o.status === 'SUCCESS' || o.status === 'successful');
-  const successfulVtuOrders = successfulOrders.filter((o) => !isWalletFundingOrder(o));
+  const successfulVtuOrders = allVtuOrders.filter((o) => o.status === 'SUCCESS' || o.status === 'successful');
   const successfulOrdersCount = successfulVtuOrders.length;
-  const pendingOrdersCount = orders.filter((o) => o.status === 'PENDING' || o.status === 'pending').length;
-  const failedOrdersCount = orders.filter((o) => o.status === 'FAILED' || o.status === 'failed').length;
+  const pendingOrdersCount = allVtuOrders.filter((o) => o.status === 'PENDING' || o.status === 'pending').length;
+  const failedOrdersCount = allVtuOrders.filter((o) => o.status === 'FAILED' || o.status === 'failed').length;
 
   const totalRevenue = successfulVtuOrders.reduce((sum, o) => sum + (o.amountPaid || o.amount || 0), 0);
   const grossVtuProfit = successfulVtuOrders.reduce((sum, o) => sum + getOrderProfit(o), 0);
@@ -1165,9 +1237,9 @@ export default function AdminSalamPage() {
   const todayGrossProfit = todayOrders.reduce((sum, o) => sum + getOrderProfit(o), 0);
   const todayProfit = Math.round((todayGrossProfit - todayPaystackFees) * 100) / 100;
 
-  // Delivery rate
-  const deliverySuccessRate = orders.length > 0
-    ? Math.round((successfulOrdersCount / orders.length) * 100)
+  // Delivery rate (VTU orders only — excludes wallet deposits & refund entries)
+  const deliverySuccessRate = allVtuOrders.length > 0
+    ? Math.round((successfulOrdersCount / allVtuOrders.length) * 100)
     : 100;
 
   // 2. User Engagement Metrics (DAU, WAU, MAU, Retention)
@@ -2089,7 +2161,7 @@ export default function AdminSalamPage() {
             </div>
             <div className="mt-2.5">
               <span className="text-2xl font-black text-slate-900 font-space tracking-tight">
-                {orders.length} Orders
+                {allVtuOrders.length} VTU Orders
               </span>
               <p className="text-[11px] text-slate-500 font-medium mt-1 truncate">
                 <span className="text-emerald-600 font-bold">{successfulOrdersCount} passed</span> • <span className="text-amber-600 font-bold">{pendingOrdersCount} pend</span> • <span className="text-rose-600 font-bold">{failedOrdersCount} fail</span>
@@ -3067,8 +3139,12 @@ export default function AdminSalamPage() {
                     ) : (
                       filteredPaystackTransactions.map((tx) => {
                         const syncedInFirestore = orders.some((o) => o.reference === tx.reference);
-                        const txFee = tx.status === 'success' ? getPaystackTxFee(tx) : 0;
-                        const txNet = Math.max(0, Math.round((Number(tx.amount || 0) - txFee) * 100) / 100);
+                        const txTotalFee = tx.status === 'success' ? Number(tx.fees || getPaystackTxFee(tx)) : 0;
+                        const txMerchantFee = tx.status === 'success' ? getPaystackTxFee(tx) : 0;
+                        const txNet =
+                          typeof tx.netAmount === 'number'
+                            ? tx.netAmount
+                            : Math.max(0, Math.round((Number(tx.amount || 0) - txTotalFee) * 100) / 100);
                         return (
                           <tr key={tx.reference} className="hover:bg-slate-50/70">
                             <td className="px-3 py-2.5 font-mono text-[11px] font-semibold text-slate-800">{tx.reference}</td>
@@ -3080,10 +3156,17 @@ export default function AdminSalamPage() {
                             <td className="px-3 py-2.5 font-bold text-slate-900">₦{Number(tx.amount || 0).toLocaleString()}</td>
                             <td className="px-3 py-2.5 whitespace-nowrap">
                               {tx.status === 'success' ? (
-                                <div>
-                                  <div className="font-bold text-rose-600 text-[11px]">-₦{txFee.toLocaleString('en-NG', { maximumFractionDigits: 2 })}</div>
-                                  <div className="text-[10px] text-emerald-700 font-semibold">Net ₦{txNet.toLocaleString('en-NG', { maximumFractionDigits: 2 })}</div>
-                                </div>
+                                tx.customerPaidFee && txMerchantFee === 0 ? (
+                                  <div>
+                                    <div className="font-bold text-emerald-700 text-[11px]">₦0 (Customer paid ₦{txTotalFee.toLocaleString('en-NG', { maximumFractionDigits: 2 })})</div>
+                                    <div className="text-[10px] text-slate-500 font-semibold">Net ₦{txNet.toLocaleString('en-NG', { maximumFractionDigits: 2 })}</div>
+                                  </div>
+                                ) : (
+                                  <div>
+                                    <div className="font-bold text-rose-600 text-[11px]">-₦{txMerchantFee.toLocaleString('en-NG', { maximumFractionDigits: 2 })}</div>
+                                    <div className="text-[10px] text-emerald-700 font-semibold">Net ₦{txNet.toLocaleString('en-NG', { maximumFractionDigits: 2 })}</div>
+                                  </div>
+                                )
                               ) : (
                                 <span className="text-[10px] text-slate-400">₦0</span>
                               )}

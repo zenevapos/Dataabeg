@@ -332,11 +332,23 @@ export async function fulfillServicePurchaseIdempotently(params: {
         (p) => Number(p.planId) === Number(metadata.planId) && Number(p.networkId) === Number(metadata.networkId)
       );
       let requiredPrice = matchedPlan ? matchedPlan.sellingPrice : 0;
+      let resolvedCostPrice = matchedPlan ? matchedPlan.costPrice : 0;
       if (matchedPlan) {
         const customPrice = settings?.customPrices?.[String(matchedPlan.id)];
         if (typeof customPrice === 'number' && Number.isFinite(customPrice) && customPrice > 0) {
           requiredPrice = Math.round(customPrice);
         }
+        const customCost = settings?.customCostPrices?.[String(matchedPlan.id)];
+        if (typeof customCost === 'number' && Number.isFinite(customCost) && customCost > 0) {
+          resolvedCostPrice = Math.round(customCost);
+        }
+      }
+      if (matchedPlan) {
+        (processingDoc as Record<string, any>).planId = matchedPlan.planId;
+        (processingDoc as Record<string, any>).costPrice = resolvedCostPrice;
+        (processingDoc as Record<string, any>).grossProfit = Math.round(
+          ((requiredPrice || amountInNaira) - resolvedCostPrice) * 100
+        ) / 100;
       }
 
       if (requiredPrice > 0 && amountInNaira + 0.01 < requiredPrice) {

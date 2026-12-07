@@ -53,14 +53,28 @@ export async function GET(req: NextRequest) {
 
     const transactions = (json.data || []).map((t: any) => {
       const amountNaira = (t.amount || 0) / 100;
+      const requestedAmountNaira =
+        typeof t.requested_amount === 'number' && t.requested_amount > 0
+          ? t.requested_amount / 100
+          : amountNaira;
       const feesNaira = typeof t.fees === 'number' ? t.fees / 100 : 0;
+      const netAmountNaira = Math.max(0, Math.round((amountNaira - feesNaira) * 100) / 100);
+      // If Paystack passed fees to the customer (amount > requested_amount), merchant's out-of-pocket fee is only any shortfall below requested_amount
+      const customerPaidFee = amountNaira > requestedAmountNaira + 0.01;
+      const merchantFeeNaira = customerPaidFee
+        ? Math.max(0, Math.round((requestedAmountNaira - netAmountNaira) * 100) / 100)
+        : feesNaira;
+
       return {
         id: t.id,
         reference: t.reference,
         status: t.status,
         amount: amountNaira,
+        requestedAmount: requestedAmountNaira,
         fees: feesNaira,
-        netAmount: Math.max(0, Math.round((amountNaira - feesNaira) * 100) / 100),
+        merchantFee: merchantFeeNaira,
+        customerPaidFee,
+        netAmount: netAmountNaira,
         email: t.customer?.email || '',
         phone: t.customer?.phone || t.metadata?.phone || '',
         channel: t.channel || '',
