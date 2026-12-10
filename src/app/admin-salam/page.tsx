@@ -54,7 +54,9 @@ import {
   EyeOff,
   RotateCcw,
   Trash2,
-  Download
+  Download,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import {
   SupportConversation,
@@ -169,6 +171,9 @@ export default function AdminSalamPage() {
 
   // Filters & Searches
   const [analyticsRange, setAnalyticsRange] = useState<'today' | '7d' | '30d' | 'all'>('all');
+  const [dailyLedgerRange, setDailyLedgerRange] = useState<'7d' | '30d' | 'all'>('30d');
+  const [selectedLedgerDate, setSelectedLedgerDate] = useState<string>('');
+  const [expandedDayKey, setExpandedDayKey] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [userSearchQuery, setUserSearchQuery] = useState('');
   const [userSegmentFilter, setUserSegmentFilter] = useState<'all' | 'active_today' | 'active_7d' | 'funded' | 'new_today' | 'verified'>('all');
@@ -1107,7 +1112,14 @@ export default function AdminSalamPage() {
     }
 
     if (order.serviceType === 'airtime' || (order.planName || '').toLowerCase().includes('airtime')) {
-      return Math.round(amountPaid * 0.025);
+      const airNet = normalizeNetName(order.network || order.networkName);
+      // Actual GladTidings VTU airtime cost vs 98% customer sell price (MTN 97% -> 1%, Airtel 98% -> 0%, Glo 90% -> 8%, 9mobile 96.5% -> 1.5%)
+      const faceVal = Math.round((amountPaid / 0.98) * 100) / 100;
+      if (airNet === 'AIRTEL') return 0;
+      if (airNet === 'GLO') return Math.round((amountPaid - faceVal * 0.90) * 100) / 100;
+      if (airNet === '9MOBILE') return Math.round((amountPaid - faceVal * 0.965) * 100) / 100;
+      if (airNet === 'MTN') return Math.round((amountPaid - faceVal * 0.97) * 100) / 100;
+      return Math.round(amountPaid * 0.01 * 100) / 100;
     }
 
     // 2. Match exact planId first
@@ -1454,20 +1466,20 @@ export default function AdminSalamPage() {
       };
     });
 
-  // 5. Last 7 Days Activity Breakdown
+  // 5. Last 7 Days Activity Breakdown (VTU sales only — excludes wallet deposits)
   const last7DaysData = Array.from({ length: 7 }, (_, i) => {
     const d = new Date();
     d.setDate(d.getDate() - (6 - i));
     const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
     const dayEnd = dayStart + 24 * 60 * 60 * 1000;
 
-    const dayOrders = successfulOrders.filter((o) => {
+    const dayOrders = successfulVtuOrders.filter((o) => {
       const t = new Date(o.timestamp || o.createdAt || 0).getTime();
       return t >= dayStart && t < dayEnd;
     });
 
     const dayRev = dayOrders.reduce((sum, o) => sum + (o.amountPaid || o.amount || 0), 0);
-    const dayProf = dayOrders.reduce((sum, o) => sum + getOrderProfit(o), 0);
+    const dayProf = Math.round(dayOrders.reduce((sum, o) => sum + getOrderProfit(o), 0) * 100) / 100;
 
     return {
       dateLabel: d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' }),
@@ -1477,6 +1489,165 @@ export default function AdminSalamPage() {
     };
   });
   const maxDayRevenue = Math.max(...last7DaysData.map((d) => d.revenue), 1000);
+
+  // 5b. Daily Transactions, Total Worth & Profit Ledger (Grouped by Local Calendar Day)
+  const toLocalDateKey = (dateInput: string | number | Date): string => {
+    const d = new Date(dateInput);
+    if (isNaN(d.getTime())) return '';
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const todayDateKey = toLocalDateKey(now);
+  const yesterdayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const yesterdayDateKey = toLocalDateKey(yesterdayDate);
+
+  type DailyLedgerBucket = {
+    dateKey: string;
+    dateLabel: string;
+    isToday: boolean;
+    isYesterday: boolean;
+    vtuOrders: Transaction[];
+    failedVtuCount: number;
+    totalWorth: number;
+    wholesaleCost: number;
+    grossProfit: number;
+    paystackFees: number;
+    paystackCount: number;
+    netProfit: number;
+    walletDeposits: number;
+    depositCount: number;
+  };
+
+  const dailyBucketsMap = new Map<string, DailyLedgerBucket>();
+  const ensureDayBucket = (dateKey: string): DailyLedgerBucket => {
+    const existing = dailyBucketsMap.get(dateKey);
+    if (existing) return existing;
+    const [yy, mm, dd] = dateKey.split('-').map(Number);
+    const localDate = new Date(yy, (mm || 1) - 1, dd || 1);
+    const created: DailyLedgerBucket = {
+      dateKey,
+      dateLabel: localDate.toLocaleDateString('en-GB', {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric'
+      }),
+      isToday: dateKey === todayDateKey,
+      isYesterday: dateKey === yesterdayDateKey,
+      vtuOrders: [],
+      failedVtuCount: 0,
+      totalWorth: 0,
+      wholesaleCost: 0,
+      grossProfit: 0,
+      paystackFees: 0,
+      paystackCount: 0,
+      netProfit: 0,
+      walletDeposits: 0,
+      depositCount: 0
+    };
+    dailyBucketsMap.set(dateKey, created);
+    return created;
+  };
+
+  // Always include Today so admin immediately sees today's live counter
+  ensureDayBucket(todayDateKey);
+
+  allVtuOrders.forEach((o) => {
+    const key = toLocalDateKey(o.timestamp || o.createdAt || '');
+    if (!key) return;
+    const b = ensureDayBucket(key);
+    if (o.status === 'SUCCESS' || o.status === 'successful') {
+      const worth = Number(o.amountPaid || o.amount || 0);
+      const prof = getOrderProfit(o);
+      b.vtuOrders.push(o);
+      b.totalWorth += worth;
+      b.grossProfit += prof;
+      b.wholesaleCost += Math.max(0, worth - prof);
+    } else if (o.status === 'FAILED' || o.status === 'failed') {
+      b.failedVtuCount += 1;
+    }
+  });
+
+  successfulOrders
+    .filter((o) => isWalletFundingOrder(o) && !String(o.reference || '').startsWith('REFUND-'))
+    .forEach((o) => {
+      const key = toLocalDateKey(o.timestamp || o.createdAt || '');
+      if (!key) return;
+      const b = ensureDayBucket(key);
+      b.walletDeposits += Number(o.amountPaid || o.amount || 0);
+      b.depositCount += 1;
+    });
+
+  paidPaystackAll.forEach((tx) => {
+    const key = toLocalDateKey(tx.paid_at || tx.created_at || '');
+    if (!key) return;
+    const b = ensureDayBucket(key);
+    b.paystackFees += getPaystackTxFee(tx);
+    b.paystackCount += 1;
+  });
+
+  const allDailyLedgerRows: DailyLedgerBucket[] = Array.from(dailyBucketsMap.values())
+    .map((b) => {
+      const totalWorth = Math.round(b.totalWorth * 100) / 100;
+      const wholesaleCost = Math.round(b.wholesaleCost * 100) / 100;
+      const grossProfit = Math.round(b.grossProfit * 100) / 100;
+      const paystackFees = Math.round(b.paystackFees * 100) / 100;
+      const netProfit = Math.round((grossProfit - paystackFees) * 100) / 100;
+      const walletDeposits = Math.round(b.walletDeposits * 100) / 100;
+      return {
+        ...b,
+        vtuOrders: [...b.vtuOrders].sort(
+          (a, c) =>
+            new Date(c.timestamp || c.createdAt || 0).getTime() -
+            new Date(a.timestamp || a.createdAt || 0).getTime()
+        ),
+        totalWorth,
+        wholesaleCost,
+        grossProfit,
+        paystackFees,
+        netProfit,
+        walletDeposits
+      };
+    })
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+
+  const todayLedgerRow =
+    allDailyLedgerRows.find((r) => r.dateKey === todayDateKey) || ensureDayBucket(todayDateKey);
+
+  const visibleDailyLedgerRows = allDailyLedgerRows.filter((row) => {
+    if (selectedLedgerDate) {
+      return row.dateKey === selectedLedgerDate;
+    }
+    if (dailyLedgerRange === 'all') return true;
+    const [yy, mm, dd] = row.dateKey.split('-').map(Number);
+    const rowMs = new Date(yy, (mm || 1) - 1, dd || 1).getTime();
+    const cutoff = dailyLedgerRange === '7d' ? sevenDaysAgo - dayMs : thirtyDaysAgo - dayMs;
+    return row.isToday || rowMs >= cutoff;
+  });
+
+  const ledgerTotals = visibleDailyLedgerRows.reduce(
+    (acc, r) => ({
+      txCount: acc.txCount + r.vtuOrders.length,
+      totalWorth: Math.round((acc.totalWorth + r.totalWorth) * 100) / 100,
+      wholesaleCost: Math.round((acc.wholesaleCost + r.wholesaleCost) * 100) / 100,
+      grossProfit: Math.round((acc.grossProfit + r.grossProfit) * 100) / 100,
+      paystackFees: Math.round((acc.paystackFees + r.paystackFees) * 100) / 100,
+      netProfit: Math.round((acc.netProfit + r.netProfit) * 100) / 100,
+      walletDeposits: Math.round((acc.walletDeposits + r.walletDeposits) * 100) / 100
+    }),
+    {
+      txCount: 0,
+      totalWorth: 0,
+      wholesaleCost: 0,
+      grossProfit: 0,
+      paystackFees: 0,
+      netProfit: 0,
+      walletDeposits: 0
+    }
+  );
 
   // 6. Pricing Matrix Enriched Data (applies live admin custom overrides, custom imported plans, visibility & real-time draft previews)
   const curatedIdSet = new Set(CURATED_DATA_PLANS.map((p) => String(p.id)));
@@ -2371,6 +2542,378 @@ export default function AdminSalamPage() {
                     {periodFundingOrders.length} credits • {periodNewSignups} new users
                   </div>
                 </div>
+              </div>
+            </div>
+
+            {/* Daily Transactions, Total Worth & Profit Ledger */}
+            <div className="bg-white rounded-xl border border-slate-200/70 p-4 sm:p-5 shadow-2xs space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Calendar className="w-4 h-4 text-[#4f46e5]" />
+                    <h3 className="font-extrabold text-slate-900 text-sm">
+                      Daily Transactions, Total Worth &amp; Profit
+                    </h3>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Day-by-Day Ledger
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    See exact VTU transactions made each day, their total worth, wholesale API cost, Paystack cut, and real profit. Click any day to inspect every transaction.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100">
+                    {(
+                      [
+                        { id: '7d', label: '7 Days' },
+                        { id: '30d', label: '30 Days' },
+                        { id: 'all', label: 'All Days' }
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedLedgerDate('');
+                          setDailyLedgerRange(opt.id);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                          !selectedLedgerDate && dailyLedgerRange === opt.id
+                            ? 'bg-white text-[#4f46e5] shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="date"
+                      value={selectedLedgerDate}
+                      onChange={(e) => {
+                        setSelectedLedgerDate(e.target.value);
+                        if (e.target.value) setExpandedDayKey(e.target.value);
+                      }}
+                      aria-label="Filter daily ledger by specific date"
+                      className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#4f46e5] outline-none text-[11px] font-semibold text-slate-700"
+                    />
+                    {selectedLedgerDate && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedLedgerDate('')}
+                        className="px-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-600 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Today Live Quick Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 rounded-xl bg-indigo-50/40 border border-indigo-100">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700/80">Today&apos;s Transactions</div>
+                  <div className="text-base font-black text-slate-900 font-space mt-0.5">
+                    {todayLedgerRow.vtuOrders.length} {todayLedgerRow.vtuOrders.length === 1 ? 'sale' : 'sales'}
+                    {todayLedgerRow.failedVtuCount > 0 && (
+                      <span className="ml-1.5 text-[10px] font-bold text-rose-600">
+                        ({todayLedgerRow.failedVtuCount} failed)
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700/80">Today&apos;s Total Worth</div>
+                  <div className="text-base font-black text-slate-900 font-space mt-0.5">
+                    ₦{todayLedgerRow.totalWorth.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700/80">Today&apos;s Gross Profit</div>
+                  <div className="text-base font-black text-emerald-700 font-space mt-0.5">
+                    +₦{todayLedgerRow.grossProfit.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700/80">Today&apos;s Net Profit</div>
+                  <div className={`text-base font-black font-space mt-0.5 ${todayLedgerRow.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                    {todayLedgerRow.netProfit < 0 ? '-' : '+'}₦{Math.abs(todayLedgerRow.netProfit).toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                    {todayLedgerRow.paystackFees > 0 && (
+                      <span className="ml-1 text-[10px] font-semibold text-rose-600">
+                        (-₦{todayLedgerRow.paystackFees.toLocaleString('en-NG', { maximumFractionDigits: 2 })} PS)
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Day-by-Day Table */}
+              <div className="overflow-x-auto border border-slate-200/80 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[10px]">
+                    <tr>
+                      <th className="px-3.5 py-2.5">Date</th>
+                      <th className="px-3.5 py-2.5">Transactions Made</th>
+                      <th className="px-3.5 py-2.5">Total Worth</th>
+                      <th className="px-3.5 py-2.5">API Cost</th>
+                      <th className="px-3.5 py-2.5">Gross Profit</th>
+                      <th className="px-3.5 py-2.5">Paystack Cut</th>
+                      <th className="px-3.5 py-2.5">Net Profit</th>
+                      <th className="px-3.5 py-2.5">Deposits</th>
+                      <th className="px-3.5 py-2.5 text-right">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {visibleDailyLedgerRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-8 text-center text-slate-400">
+                          {selectedLedgerDate
+                            ? `No transactions or deposits recorded on ${selectedLedgerDate}.`
+                            : 'No daily activity recorded in this period yet.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleDailyLedgerRows.map((row) => {
+                        const isExpanded = expandedDayKey === row.dateKey;
+                        const dayMarginPct =
+                          row.totalWorth > 0
+                            ? Math.round((row.grossProfit / row.totalWorth) * 1000) / 10
+                            : 0;
+
+                        return (
+                          <React.Fragment key={row.dateKey}>
+                            <tr
+                              onClick={() =>
+                                setExpandedDayKey(isExpanded ? null : row.dateKey)
+                              }
+                              className={`cursor-pointer transition-colors ${
+                                row.isToday
+                                  ? 'bg-indigo-50/30 hover:bg-indigo-50/60'
+                                  : isExpanded
+                                    ? 'bg-slate-50/90'
+                                    : 'hover:bg-slate-50/70'
+                              }`}
+                            >
+                              <td className="px-3.5 py-3 whitespace-nowrap">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold text-slate-900">{row.dateLabel}</span>
+                                  {row.isToday && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-extrabold uppercase">
+                                      Today
+                                    </span>
+                                  )}
+                                  {row.isYesterday && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[9px] font-extrabold uppercase">
+                                      Yesterday
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-3.5 py-3 whitespace-nowrap">
+                                <span className="font-extrabold text-slate-900 font-space">
+                                  {row.vtuOrders.length}
+                                </span>{' '}
+                                <span className="text-slate-500">
+                                  {row.vtuOrders.length === 1 ? 'sale' : 'sales'}
+                                </span>
+                                {row.failedVtuCount > 0 && (
+                                  <span className="ml-1.5 px-1.5 py-0.5 rounded-md bg-rose-50 text-rose-600 text-[10px] font-bold">
+                                    {row.failedVtuCount} fail
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3.5 py-3 font-black text-slate-900 font-space whitespace-nowrap">
+                                ₦{row.totalWorth.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                              </td>
+                              <td className="px-3.5 py-3 font-mono text-slate-600 whitespace-nowrap">
+                                ₦{row.wholesaleCost.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                              </td>
+                              <td className="px-3.5 py-3 whitespace-nowrap">
+                                <span className="font-bold text-emerald-700 font-space">
+                                  +₦{row.grossProfit.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                                </span>
+                                {row.totalWorth > 0 && (
+                                  <span className="ml-1 text-[10px] text-slate-400">({dayMarginPct}%)</span>
+                                )}
+                              </td>
+                              <td className="px-3.5 py-3 whitespace-nowrap">
+                                {row.paystackFees > 0 ? (
+                                  <span className="font-bold text-rose-600 font-space">
+                                    -₦{row.paystackFees.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400 font-mono">₦0</span>
+                                )}
+                              </td>
+                              <td className="px-3.5 py-3 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center px-2 py-0.5 rounded-md font-black font-space text-xs ${
+                                    row.netProfit > 0
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                                      : row.netProfit < 0
+                                        ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                        : 'bg-slate-100 text-slate-500'
+                                  }`}
+                                >
+                                  {row.netProfit < 0 ? '-' : row.netProfit > 0 ? '+' : ''}₦
+                                  {Math.abs(row.netProfit).toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                                </span>
+                              </td>
+                              <td className="px-3.5 py-3 whitespace-nowrap text-indigo-700 font-semibold font-space">
+                                {row.walletDeposits > 0
+                                  ? `₦${row.walletDeposits.toLocaleString('en-NG', { maximumFractionDigits: 2 })} (${row.depositCount})`
+                                  : '—'}
+                              </td>
+                              <td className="px-3.5 py-3 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setExpandedDayKey(isExpanded ? null : row.dateKey);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 hover:text-[#4f46e5] text-slate-700 text-[11px] font-bold transition-colors cursor-pointer"
+                                >
+                                  <span>{isExpanded ? 'Hide' : `View (${row.vtuOrders.length})`}</span>
+                                  {isExpanded ? (
+                                    <ChevronUp className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </td>
+                            </tr>
+
+                            {isExpanded && (
+                              <tr className="bg-slate-50/70">
+                                <td colSpan={9} className="px-4 py-3.5">
+                                  {row.vtuOrders.length === 0 ? (
+                                    <div className="text-xs text-slate-500 py-2 text-center">
+                                      No completed data or airtime sales on {row.dateLabel}
+                                      {row.walletDeposits > 0
+                                        ? ` (${row.depositCount} wallet deposit${row.depositCount === 1 ? '' : 's'} totaling ₦${row.walletDeposits.toLocaleString()}).`
+                                        : '.'}
+                                    </div>
+                                  ) : (
+                                    <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                                      <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-bold text-slate-700">
+                                        <span>
+                                          {row.vtuOrders.length} Completed VTU Transaction{row.vtuOrders.length === 1 ? '' : 's'} on {row.dateLabel}
+                                        </span>
+                                        <span className="font-space text-emerald-700">
+                                          Worth ₦{row.totalWorth.toLocaleString('en-NG', { maximumFractionDigits: 2 })} • Gross +₦{row.grossProfit.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                                        </span>
+                                      </div>
+                                      <div className="overflow-x-auto">
+                                        <table className="w-full text-left text-[11px]">
+                                          <thead className="bg-slate-50/60 border-b border-slate-100 text-[10px] uppercase text-slate-400 font-bold">
+                                            <tr>
+                                              <th className="px-3 py-2">Time</th>
+                                              <th className="px-3 py-2">Reference</th>
+                                              <th className="px-3 py-2">Phone / Customer</th>
+                                              <th className="px-3 py-2">Bundle / Service</th>
+                                              <th className="px-3 py-2">Method</th>
+                                              <th className="px-3 py-2 text-right">Worth</th>
+                                              <th className="px-3 py-2 text-right">API Cost</th>
+                                              <th className="px-3 py-2 text-right">Profit</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-slate-100">
+                                            {row.vtuOrders.map((o) => {
+                                              const worth = Number(o.amountPaid || o.amount || 0);
+                                              const prof = getOrderProfit(o);
+                                              const cost = Math.max(0, Math.round((worth - prof) * 100) / 100);
+                                              return (
+                                                <tr key={o.reference} className="hover:bg-slate-50/60">
+                                                  <td className="px-3 py-2 text-slate-500 whitespace-nowrap font-mono">
+                                                    {new Date(o.timestamp || o.createdAt || 0).toLocaleTimeString([], {
+                                                      hour: '2-digit',
+                                                      minute: '2-digit'
+                                                    })}
+                                                  </td>
+                                                  <td className="px-3 py-2 font-mono font-semibold text-slate-700 whitespace-nowrap">
+                                                    {o.reference}
+                                                  </td>
+                                                  <td className="px-3 py-2">
+                                                    <div className="font-bold text-slate-800 font-mono">
+                                                      {o.phoneNumber || o.phone || '—'}
+                                                    </div>
+                                                    {o.userEmail && (
+                                                      <div className="text-[10px] text-slate-400 truncate max-w-[160px]">
+                                                        {o.userEmail}
+                                                      </div>
+                                                    )}
+                                                  </td>
+                                                  <td className="px-3 py-2 font-semibold text-slate-800">
+                                                    {o.planName || o.serviceType || 'VTU'}
+                                                  </td>
+                                                  <td className="px-3 py-2">
+                                                    <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
+                                                      {o.paymentMethod || 'WALLET'}
+                                                    </span>
+                                                  </td>
+                                                  <td className="px-3 py-2 text-right font-bold text-slate-900 font-space whitespace-nowrap">
+                                                    ₦{worth.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                                                  </td>
+                                                  <td className="px-3 py-2 text-right font-mono text-slate-500 whitespace-nowrap">
+                                                    ₦{cost.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                                                  </td>
+                                                  <td className="px-3 py-2 text-right font-extrabold text-emerald-700 font-space whitespace-nowrap">
+                                                    +₦{prof.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                                                  </td>
+                                                </tr>
+                                              );
+                                            })}
+                                          </tbody>
+                                        </table>
+                                      </div>
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })
+                    )}
+                  </tbody>
+                  {visibleDailyLedgerRows.length > 1 && (
+                    <tfoot className="bg-slate-50 border-t-2 border-slate-200 font-extrabold text-xs">
+                      <tr>
+                        <td className="px-3.5 py-2.5 text-slate-700">
+                          Total ({visibleDailyLedgerRows.length} days)
+                        </td>
+                        <td className="px-3.5 py-2.5 text-slate-900 font-space">
+                          {ledgerTotals.txCount} sales
+                        </td>
+                        <td className="px-3.5 py-2.5 text-slate-900 font-space">
+                          ₦{ledgerTotals.totalWorth.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-slate-600 font-mono">
+                          ₦{ledgerTotals.wholesaleCost.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-emerald-700 font-space">
+                          +₦{ledgerTotals.grossProfit.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-rose-600 font-space">
+                          -₦{ledgerTotals.paystackFees.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                        </td>
+                        <td className={`px-3.5 py-2.5 font-space ${ledgerTotals.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                          {ledgerTotals.netProfit < 0 ? '-' : '+'}₦
+                          {Math.abs(ledgerTotals.netProfit).toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-indigo-700 font-space">
+                          ₦{ledgerTotals.walletDeposits.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-3.5 py-2.5" />
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
               </div>
             </div>
 
