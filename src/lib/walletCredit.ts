@@ -5,6 +5,7 @@ import { saveOrderToFirestore } from './firebaseDb';
 import { GladTidingsClient } from './gladtidings';
 import { SMEPlugClient } from './smeplug';
 import { CURATED_DATA_PLANS } from './constants';
+import { sanitizeCustomerSuccessMessage, sanitizeGatewayError } from './errorSanitizer';
 import { Transaction } from './types';
 
 const FIRESTORE_REST_BASE = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents`;
@@ -387,7 +388,7 @@ export async function fulfillServicePurchaseIdempotently(params: {
             ) / 100;
             return {
               status: true,
-              msg: res.data?.msg || res.msg || `${match.name} dispensed via SMEPlug.`,
+              msg: sanitizeCustomerSuccessMessage(res.data?.msg || res.msg || `${match.name} dispensed successfully.`),
               data: res.data
             };
           }
@@ -428,8 +429,20 @@ export async function fulfillServicePurchaseIdempotently(params: {
 
   // 3. Auto-refund into user's DataAbeg wallet if dispensing failed!
   let autoRefundedToWallet = false;
+  if (!dispatchResult.status) {
+    console.warn('[Paystack Fulfillment Dispatch Failed]', {
+      reference,
+      uid: metadata.uid || '',
+      rawMsg: dispatchResult.msg
+    });
+  }
   if (!dispatchResult.status && metadata.uid) {
     try {
+      const safeRefundMessage = sanitizeGatewayError(dispatchResult.msg, {
+        isAdmin: false,
+        walletProtected: true,
+        refundedAmount: amountInNaira
+      });
       const refundRes = await creditWalletIdempotently({
         uid: metadata.uid,
         amount: amountInNaira,
@@ -437,8 +450,8 @@ export async function fulfillServicePurchaseIdempotently(params: {
         customerEmail: metadata.userEmail || customerEmail,
         channel,
         firebaseIdToken,
-        customPlanName: `Auto-Refund for Failed Order (${metadata.planName || reference})`,
-        customStatusMessage: `Dispensing failed (${dispatchResult.msg || 'gateway error'}). ₦${amountInNaira.toLocaleString()} was automatically refunded to your DataAbeg wallet.`
+        customPlanName: `Auto-Refund for Order (${metadata.planName || reference})`,
+        customStatusMessage: safeRefundMessage
       });
       autoRefundedToWallet = refundRes.credited;
     } catch (refundErr) {
@@ -447,10 +460,12 @@ export async function fulfillServicePurchaseIdempotently(params: {
   }
 
   const finalStatusMessage = dispatchResult.status
-    ? dispatchResult.msg || 'Transaction processed via Paystack live checkout.'
-    : autoRefundedToWallet
-      ? `Dispensing failed (${dispatchResult.msg || 'gateway issue'}). ₦${amountInNaira.toLocaleString()} was automatically refunded to your wallet!`
-      : dispatchResult.msg || 'Dispensing failed. Please contact support with your reference.';
+    ? sanitizeCustomerSuccessMessage(dispatchResult.msg || 'Transaction processed via Paystack live checkout.')
+    : sanitizeGatewayError(dispatchResult.msg, {
+        isAdmin: false,
+        walletProtected: autoRefundedToWallet,
+        refundedAmount: autoRefundedToWallet ? amountInNaira : undefined
+      });
 
   const orderTx: Transaction & { autoRefundedToWallet?: boolean } = {
     id: reference,

@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { fetchOrdersByUser } from '@/lib/firebaseDb';
 import { Transaction } from '@/lib/types';
 import { formatCurrency } from '@/lib/utils';
+import { sanitizeCustomerSuccessMessage, sanitizeGatewayError } from '@/lib/errorSanitizer';
 import {
   Clock,
   Search,
@@ -25,7 +26,7 @@ import {
 } from 'lucide-react';
 
 export default function TransactionsPage() {
-  const { user, profile } = useAuth();
+  const { user, profile, isAdmin } = useAuth();
   const [orders, setOrders] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [search, setSearch] = useState<string>('');
@@ -239,7 +240,12 @@ export default function TransactionsPage() {
                                 {tx.network || tx.networkName} {tx.planName || tx.planSize || 'Service'}
                               </div>
                               <div className="text-[11px] text-slate-400">
-                                {tx.statusMessage || 'Instant delivery confirmation'}
+                                {isSuccess
+                                  ? sanitizeCustomerSuccessMessage(tx.statusMessage || 'Instant delivery confirmation')
+                                  : sanitizeGatewayError(tx.statusMessage || 'Order could not be completed.', {
+                                      isAdmin,
+                                      walletProtected: true
+                                    })}
                               </div>
                             </div>
                           </div>

@@ -70,7 +70,7 @@ export default function BulkDataPage() {
     }
 
     setIsDispensing(true);
-    setDispenseProgress(`Queueing ${parsedPhones.valid.length} dispatches via Glad Tidings VTU Gateway...`);
+    setDispenseProgress(`Queueing ${parsedPhones.valid.length} dispatches via DataAbeg Instant Network...`);
 
     // Simulate batch dispatch progress
     try {

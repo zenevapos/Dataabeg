@@ -111,7 +111,7 @@ export default function BuyDataPage() {
 
         <div className="flex items-center gap-2 self-start sm:self-auto bg-indigo-50 border border-indigo-100 text-[#4f46e5] text-xs font-bold px-3.5 py-1.5 rounded-full">
           <Zap className="w-3.5 h-3.5" />
-          <span>Glad Tidings Carrier Switch • 5-Sec Dispense</span>
+          <span>Direct Carrier Switch • 5-Sec Dispense</span>
         </div>
       </div>
 

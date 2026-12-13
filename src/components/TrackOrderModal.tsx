@@ -5,6 +5,7 @@ import { X, Search, ShieldCheck, CheckCircle2, Clock, XCircle, RefreshCw } from 
 import { Transaction } from '@/lib/types';
 import { formatCurrency } from '@/lib/utils';
 import { fetchOrdersByPhone } from '@/lib/firebaseDb';
+import { sanitizeCustomerSuccessMessage, sanitizeGatewayError } from '@/lib/errorSanitizer';
 
 interface TrackOrderModalProps {
   isOpen: boolean;
@@ -153,7 +154,10 @@ export function TrackOrderModal({ isOpen, onClose, transactions }: TrackOrderMod
 
                     {tx.statusMessage && (
                       <p className="text-[11px] text-slate-500 border-t border-slate-200 pt-1.5">
-                        Note: {tx.statusMessage}
+                        Note:{' '}
+                        {isSuccess
+                          ? sanitizeCustomerSuccessMessage(tx.statusMessage)
+                          : sanitizeGatewayError(tx.statusMessage, { isAdmin: false, walletProtected: true })}
                       </p>
                     )}
                   </div>

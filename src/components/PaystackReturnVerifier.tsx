@@ -4,10 +4,11 @@ import React, { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { CheckCircle2, AlertCircle, RefreshCw, X } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { sanitizeGatewayError } from '@/lib/errorSanitizer';
 
 export default function PaystackReturnVerifier() {
   const pathname = usePathname();
-  const { user, refreshProfile } = useAuth();
+  const { user, isAdmin, refreshProfile } = useAuth();
   const [status, setStatus] = useState<'idle' | 'verifying' | 'success' | 'error'>('idle');
   const [message, setMessage] = useState<string>('');
 
@@ -46,11 +47,21 @@ export default function PaystackReturnVerifier() {
           refreshProfile().catch(() => {});
         } else {
           setStatus('error');
-          setMessage(data.message || 'Payment received, please check your Transactions tab.');
+          setMessage(
+            sanitizeGatewayError(
+              data.message || 'Payment received, please check your Transactions tab.',
+              { isAdmin, walletProtected: false }
+            )
+          );
         }
       } catch (err: any) {
         setStatus('error');
-        setMessage(err?.message || 'Could not confirm payment. Please check Transactions.');
+        setMessage(
+          sanitizeGatewayError(
+            err?.message || 'Could not confirm payment. Please check Transactions.',
+            { isAdmin, walletProtected: false }
+          )
+        );
       }
     };
 
@@ -85,3 +96,4 @@ export default function PaystackReturnVerifier() {
     </div>
   );
 }
+

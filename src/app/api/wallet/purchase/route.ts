@@ -4,6 +4,7 @@ import { adminAtomicWalletDelta, adminGetDoc, adminPatchDoc } from '@/lib/fireba
 import { GladTidingsClient } from '@/lib/gladtidings';
 import { SMEPlugClient } from '@/lib/smeplug';
 import { CURATED_DATA_PLANS } from '@/lib/constants';
+import { sanitizeCustomerSuccessMessage, sanitizeGatewayError } from '@/lib/errorSanitizer';
 import { generateTxReference, isValidNigerianPhone, normalizePhone } from '@/lib/utils';
 
 type ServiceType = 'data' | 'airtime' | 'electricity' | 'cable';
@@ -243,7 +244,7 @@ export async function POST(req: NextRequest) {
           resolvedCostPrice = match.costPrice;
           return {
             status: true,
-            msg: smeRes.data?.msg || smeRes.msg || `${match.name} dispensed via SMEPlug.`,
+            msg: sanitizeCustomerSuccessMessage(smeRes.data?.msg || smeRes.msg || `${match.name} dispensed successfully.`),
             data: smeRes.data
           };
         }
@@ -267,7 +268,7 @@ export async function POST(req: NextRequest) {
           resolvedProvider = 'smeplug';
           return {
             status: true,
-            msg: smeRes.data?.msg || smeRes.msg || 'Airtime dispensed via SMEPlug.',
+            msg: sanitizeCustomerSuccessMessage(smeRes.data?.msg || smeRes.msg || 'Airtime dispensed successfully.'),
             data: smeRes.data
           };
         }
@@ -338,11 +339,15 @@ export async function POST(req: NextRequest) {
       }
     } catch (dispatchErr: unknown) {
       const errMsg = dispatchErr instanceof Error ? dispatchErr.message : 'Gateway network error';
+      console.error('[Wallet Purchase Dispatch Exception]', { txRef, uid: auth.uid, errMsg });
       const refund = await adminAtomicWalletDelta(auth.uid, +chargeAmount);
       return NextResponse.json(
         {
           status: false,
-          msg: errMsg,
+          msg: sanitizeGatewayError(errMsg, {
+            isAdmin: auth.isAdmin,
+            walletProtected: refund.ok
+          }),
           refunded: refund.ok,
           newBalance: refund.ok ? refund.newBalance : debit.newBalance,
           customer_reference: txRef
@@ -352,12 +357,21 @@ export async function POST(req: NextRequest) {
     }
 
     if (!dispatchResult.status) {
+      console.warn('[Wallet Purchase Dispatch Failed]', {
+        txRef,
+        uid: auth.uid,
+        provider: resolvedProvider,
+        rawMsg: dispatchResult.msg
+      });
       // Atomic server-side refund of exact debited amount
       const refund = await adminAtomicWalletDelta(auth.uid, +chargeAmount);
       return NextResponse.json({
         status: false,
-        msg: dispatchResult.msg || 'Transaction failed on gateway.',
-        data: dispatchResult.data,
+        msg: sanitizeGatewayError(dispatchResult.msg, {
+          isAdmin: auth.isAdmin,
+          walletProtected: refund.ok
+        }),
+        ...(auth.isAdmin ? { data: dispatchResult.data } : {}),
         refunded: refund.ok,
         newBalance: refund.ok ? refund.newBalance : debit.newBalance,
         customer_reference: txRef
@@ -367,6 +381,7 @@ export async function POST(req: NextRequest) {
     // 4. Success: save authoritative completed order directly to Firestore via Admin
     const nowIso = new Date().toISOString();
     const generatedToken = dispatchResult.token || dispatchResult.data?.token || '';
+    const safeSuccessMsg = sanitizeCustomerSuccessMessage(dispatchResult.msg);
     const orderRecord: Record<string, any> = {
       id: txRef,
       reference: txRef,
@@ -390,7 +405,7 @@ export async function POST(req: NextRequest) {
       amount: chargeAmount,
       amountPaid: chargeAmount,
       status: 'SUCCESS',
-      statusMessage: dispatchResult.msg || 'Transaction completed successfully.',
+      statusMessage: safeSuccessMsg,
       paymentMethod: 'WALLET',
       serviceType,
       createdAt: nowIso,
@@ -410,8 +425,8 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       status: true,
-      msg: dispatchResult.msg || 'Transaction completed successfully.',
-      data: dispatchResult.data,
+      msg: safeSuccessMsg,
+      ...(auth.isAdmin ? { data: dispatchResult.data } : {}),
       token: generatedToken,
       order: orderRecord,
       newBalance: debit.newBalance,
@@ -421,7 +436,10 @@ export async function POST(req: NextRequest) {
     const errorMsg = err instanceof Error ? err.message : 'Wallet purchase processing failed';
     console.error('Wallet purchase route error:', err);
     return NextResponse.json(
-      { status: false, msg: errorMsg },
+      {
+        status: false,
+        msg: sanitizeGatewayError(errorMsg, { isAdmin: false, walletProtected: true })
+      },
       { status: 500 }
     );
   }

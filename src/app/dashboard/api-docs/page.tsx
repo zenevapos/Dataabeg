@@ -63,7 +63,7 @@ console.log(result);`;
 
         <div className="flex items-center gap-2 self-start sm:self-auto bg-blue-50 border border-blue-200 text-blue-800 text-xs font-bold px-3 py-1.5 rounded-full">
           <Terminal className="w-3.5 h-3.5 text-blue-600" />
-          <span>Glad Tidings REST API v1</span>
+          <span>DataAbeg REST API v1</span>
         </div>
       </div>
 

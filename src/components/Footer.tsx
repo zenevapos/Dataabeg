@@ -94,7 +94,7 @@ export function Footer({ onOpenSettings, onOpenTracker, onOpenUSSD }: FooterProp
               </li>
               <li>
                 <button onClick={onOpenSettings} className="hover:text-[#1E40AF] transition-colors text-left cursor-pointer">
-                  Glad Tidings Gateway Drawer
+                  Gateway Settings
                 </button>
               </li>
               <li>
@@ -103,14 +103,9 @@ export function Footer({ onOpenSettings, onOpenTracker, onOpenUSSD }: FooterProp
                 </button>
               </li>
               <li>
-                <a
-                  href="https://gladtidingsdata.com/documentation/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="hover:text-[#1E40AF] transition-colors"
-                >
-                  Glad Tidings API Portal
-                </a>
+                <Link href="/dashboard/api-docs" className="hover:text-[#1E40AF] transition-colors">
+                  Developer API Portal
+                </Link>
               </li>
               <li>
                 <a href="#faq-section" className="hover:text-[#1E40AF] transition-colors">

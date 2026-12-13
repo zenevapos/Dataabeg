@@ -12,6 +12,7 @@ import {
 } from '@/lib/firebaseDb';
 import { useAuth } from '@/context/AuthContext';
 import { getPaystackPublicKey } from '@/lib/paystack';
+import { sanitizeGatewayError } from '@/lib/errorSanitizer';
 import {
   X,
   CheckCircle2,
@@ -147,7 +148,7 @@ export function PurchaseModal({
     isSubmittingRef.current = true;
     setIsProcessing(true);
     setErrorMessage(null);
-    setProcessingStep('Connecting to Glad Tidings Automated Gateway...');
+    setProcessingStep('Connecting to DataAbeg Instant Network...');
 
     const txRef = generateTxReference(
       serviceType === 'electricity'
@@ -225,10 +226,20 @@ export function PurchaseModal({
                 confetti({ particleCount: 90, spread: 75, origin: { y: 0.6 } });
               } catch {}
             } else {
-              setErrorMessage(verifyData.message || 'Payment received, but service dispatch is pending confirmation.');
+              setErrorMessage(
+                sanitizeGatewayError(
+                  verifyData.message || 'Payment received, but service dispatch is pending confirmation.',
+                  { isAdmin, walletProtected: false }
+                )
+              );
             }
           } catch (err: any) {
-            setErrorMessage(err.message || 'Network error verifying payment.');
+            setErrorMessage(
+              sanitizeGatewayError(err?.message || 'Network error verifying payment.', {
+                isAdmin,
+                walletProtected: false
+              })
+            );
           } finally {
             setIsProcessing(false);
           }
@@ -473,42 +484,24 @@ export function PurchaseModal({
           } catch {}
         } else {
           const raw = data.msg ?? data.data?.msg ?? data.error ?? data.message ?? data.detail ?? '';
-          const rawMsg = typeof raw === 'string'
-            ? raw
-            : Array.isArray(raw)
-              ? raw.map((item: any) => (typeof item === 'object' && item !== null ? JSON.stringify(item) : String(item))).join(', ')
-              : typeof raw === 'object' && raw !== null
-                ? ((raw as any).detail || (raw as any).message || (raw as any).error || (raw as any).msg || JSON.stringify(raw))
-                : String(raw || '');
-
-          let friendlyMsg = rawMsg;
-          const lowerMsg = rawMsg.toLowerCase();
-          if (
-            lowerMsg.includes('<!doctype') ||
-            lowerMsg.includes('<html') ||
-            lowerMsg.includes('<style') ||
-            lowerMsg.includes('phusion passenger')
-          ) {
-            friendlyMsg =
-              'The telecom network gateway experienced a brief server hiccup. Your wallet was NOT charged — please try again in a minute.';
-          } else if (lowerMsg.includes('whitelisted ip')) {
-            console.warn('GladTidings IP whitelist rejection:', rawMsg);
-            friendlyMsg = isAdmin
-              ? `Admin Gateway Error: ${rawMsg} (Route via GLADTIDINGS_PROXY_URL / FIXIE_URL static IP or disable IP whitelist on GladTidings.)`
-              : 'Temporary carrier gateway IP configuration issue. Your wallet was NOT charged — please try again shortly or contact support.';
-          } else if (
-            lowerMsg.includes('insufficient') && !lowerMsg.includes('you have')
-          ) {
-            friendlyMsg = 'Gateway Notice: Insufficient wallet balance on merchant account. Please fund your balance on gladtidingsdata.com to dispense.';
-          }
-          setErrorMessage(friendlyMsg || 'Transaction could not be processed by gateway. Your wallet was NOT charged.');
+          setErrorMessage(
+            sanitizeGatewayError(raw, {
+              isAdmin,
+              walletProtected: true
+            })
+          );
         }
         return;
       }
     } catch (err: unknown) {
       await refreshProfile().catch(() => {});
       console.error('Purchase error:', err);
-      setErrorMessage(err instanceof Error ? err.message : 'Network error. Please check your connection.');
+      setErrorMessage(
+        sanitizeGatewayError(
+          err instanceof Error ? err.message : 'Network error. Please check your connection.',
+          { isAdmin, walletProtected: true }
+        )
+      );
     } finally {
       isSubmittingRef.current = false;
       setIsProcessing(false);
@@ -702,7 +695,7 @@ export function PurchaseModal({
                     ? 'Airtime Top-Up Checkout'
                     : 'Confirm Data Bundle'}
                 </h3>
-                <p className="text-xs text-slate-500">Powered by Glad Tidings Automated Cloud Gateway</p>
+                <p className="text-xs text-slate-500">Powered by DataAbeg Instant Delivery Network</p>
               </div>
             </div>
 
