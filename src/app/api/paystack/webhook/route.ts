@@ -33,6 +33,10 @@ export async function POST(req: NextRequest) {
     if (event.event === 'charge.success') {
       const data = event.data;
       const amountInNaira = data.amount / 100;
+      const requestedAmountInNaira =
+        typeof data.requested_amount === 'number' && data.requested_amount > 0 && data.amount > data.requested_amount
+          ? Math.round((data.requested_amount / 100) * 100) / 100
+          : amountInNaira;
       const metadata = data.metadata || {};
       const channel = data.channel || 'card';
 
@@ -40,13 +44,13 @@ export async function POST(req: NextRequest) {
       if (metadata.type === 'wallet_funding' && metadata.uid) {
         const result = await creditWalletIdempotently({
           uid: metadata.uid,
-          amount: amountInNaira,
+          amount: requestedAmountInNaira,
           paymentRef: data.reference,
           customerEmail: data.customer?.email,
           channel
         });
         console.log(
-          `✅ Webhook: Processed ₦${amountInNaira} for user ${metadata.uid} (credited=${result.credited}, already=${result.alreadyCredited})`
+          `✅ Webhook: Processed ₦${requestedAmountInNaira} for user ${metadata.uid} (credited=${result.credited}, already=${result.alreadyCredited})`
         );
       }
 

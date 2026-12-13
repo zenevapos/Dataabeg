@@ -3,6 +3,7 @@ import { db, firebaseConfig } from './firebase';
 import { adminGetDoc, adminPatchDoc, isFirebaseAdminConfigured } from './firebaseAdmin';
 import { saveOrderToFirestore } from './firebaseDb';
 import { GladTidingsClient } from './gladtidings';
+import { SMEPlugClient } from './smeplug';
 import { CURATED_DATA_PLANS } from './constants';
 import { Transaction } from './types';
 
@@ -357,12 +358,68 @@ export async function fulfillServicePurchaseIdempotently(params: {
           msg: `Amount paid (₦${amountInNaira.toLocaleString()}) is below the current bundle price (₦${requiredPrice.toLocaleString()}).`
         };
       } else {
-        dispatchResult = await gladtidings.purchaseData({
-          network: Number(metadata.networkId),
-          plan: metadata.planId,
-          mobile_number: metadata.phone,
-          Ported_number: true
-        });
+        const smePlugClient = new SMEPlugClient(
+          process.env.SMEPLUG_SECRET_KEY || settings?.smeplugApiKey || undefined
+        );
+        const preferSmePlug = settings?.activeProvider === 'smeplug' && smePlugClient.isConfigured();
+
+        const trySmeData = async () => {
+          if (!smePlugClient.isConfigured() || !matchedPlan) return null;
+          const match = await smePlugClient.findMatchingPlan({
+            networkName: matchedPlan.networkName,
+            size: matchedPlan.size,
+            validity: matchedPlan.validity,
+            maxCostPrice: requiredPrice || amountInNaira
+          });
+          if (!match) return null;
+          const res = await smePlugClient.purchaseData({
+            network_id: match.networkId,
+            plan_id: match.planId,
+            phone: metadata.phone,
+            customer_reference: reference
+          });
+          if (res.status) {
+            (processingDoc as Record<string, any>).provider = 'smeplug';
+            (processingDoc as Record<string, any>).planId = match.planId;
+            (processingDoc as Record<string, any>).costPrice = match.costPrice;
+            (processingDoc as Record<string, any>).grossProfit = Math.round(
+              ((requiredPrice || amountInNaira) - match.costPrice) * 100
+            ) / 100;
+            return {
+              status: true,
+              msg: res.data?.msg || res.msg || `${match.name} dispensed via SMEPlug.`,
+              data: res.data
+            };
+          }
+          return null;
+        };
+
+        if (preferSmePlug) {
+          const smeOk = await trySmeData();
+          if (smeOk) {
+            dispatchResult = smeOk;
+          } else {
+            dispatchResult = await gladtidings.purchaseData({
+              network: Number(metadata.networkId),
+              plan: metadata.planId,
+              mobile_number: metadata.phone,
+              Ported_number: true
+            });
+          }
+        } else {
+          dispatchResult = await gladtidings.purchaseData({
+            network: Number(metadata.networkId),
+            plan: metadata.planId,
+            mobile_number: metadata.phone,
+            Ported_number: true
+          });
+          if (!dispatchResult.status) {
+            const smeFallback = await trySmeData();
+            if (smeFallback) {
+              dispatchResult = smeFallback;
+            }
+          }
+        }
       }
     }
   } catch (err: any) {

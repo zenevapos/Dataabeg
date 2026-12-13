@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { verifyUserRequest } from '@/lib/adminAuth';
 import { adminAtomicWalletDelta, adminGetDoc, adminPatchDoc } from '@/lib/firebaseAdmin';
 import { GladTidingsClient } from '@/lib/gladtidings';
+import { SMEPlugClient } from '@/lib/smeplug';
 import { CURATED_DATA_PLANS } from '@/lib/constants';
 import { generateTxReference, isValidNigerianPhone, normalizePhone } from '@/lib/utils';
 
@@ -46,10 +47,18 @@ export async function POST(req: NextRequest) {
     let cleanPhone = '';
     let resolvedPlanName = '';
     let resolvedPlanSize = '';
+    let resolvedPlanValidity = '';
     let resolvedPlanId: number | string | undefined;
     let resolvedCostPrice: number | undefined;
+    let resolvedProvider: 'gladtidings' | 'smeplug' = 'gladtidings';
     let resolvedNetworkName = String(body.networkName || '').trim();
     let resolvedNetworkShort = String(body.network || '').trim();
+
+    // Load admin settings once (custom plans, prices, disabled plans, activeProvider)
+    let adminSettingsDoc: Record<string, any> | null = null;
+    try {
+      adminSettingsDoc = await adminGetDoc('settings', 'general');
+    } catch {}
 
     // 1. Validate inputs & compute authoritative server-side chargeAmount
     if (serviceType === 'data') {
@@ -64,11 +73,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // Load admin settings (custom imported plans, custom prices, disabled plans)
-      let settings: Record<string, any> | null = null;
-      try {
-        settings = await adminGetDoc('settings', 'general');
-      } catch {}
+      const settings = adminSettingsDoc;
 
       const extraPlans = Array.isArray(settings?.customPlans) ? settings.customPlans : [];
       const allKnownPlans = [...CURATED_DATA_PLANS, ...extraPlans];
@@ -110,6 +115,7 @@ export async function POST(req: NextRequest) {
       resolvedCostPrice = Math.round(apiCostPrice * 100) / 100;
       resolvedPlanName = curatedPlan.name;
       resolvedPlanSize = curatedPlan.size;
+      resolvedPlanValidity = curatedPlan.validity || '';
       resolvedNetworkShort = resolvedNetworkShort || curatedPlan.networkName;
       resolvedNetworkName = resolvedNetworkName || curatedPlan.networkName;
     } else if (serviceType === 'airtime') {
@@ -201,27 +207,98 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Dispatch to GladTidings — guaranteed server-side atomic refund if anything fails
+    // 3. Dispatch to GladTidings or SMEPlug (supports activeProvider switching + automatic SMEPlug fallback on low balance)
     const client = new GladTidingsClient(customToken);
-    let dispatchResult: { status: boolean; msg: string; data?: any; token?: string };
+    const smePlugClient = new SMEPlugClient(
+      (auth.isAdmin ? req.headers.get('x-smeplug-key') || undefined : undefined) ||
+        process.env.SMEPLUG_SECRET_KEY ||
+        adminSettingsDoc?.smeplugApiKey ||
+        undefined
+    );
+    const preferSmePlug = adminSettingsDoc?.activeProvider === 'smeplug' && smePlugClient.isConfigured();
+    let dispatchResult: { status: boolean; msg: string; data?: any; token?: string } = {
+      status: false,
+      msg: 'Gateway error'
+    };
 
-    try {
+    const trySmePlugDispatch = async (): Promise<{ status: boolean; msg: string; data?: any } | null> => {
+      if (!smePlugClient.isConfigured()) return null;
       if (serviceType === 'data') {
-        dispatchResult = await client.purchaseData({
+        const match = await smePlugClient.findMatchingPlan({
+          networkName: resolvedNetworkShort || resolvedNetworkName || String(body.network_id ?? body.network),
+          size: resolvedPlanSize,
+          validity: resolvedPlanValidity,
+          maxCostPrice: chargeAmount
+        });
+        if (!match) return null;
+        const smeRes = await smePlugClient.purchaseData({
+          network_id: match.networkId,
+          plan_id: match.planId,
+          phone: cleanPhone,
+          customer_reference: txRef
+        });
+        if (smeRes.status) {
+          resolvedProvider = 'smeplug';
+          resolvedPlanId = match.planId;
+          resolvedCostPrice = match.costPrice;
+          return {
+            status: true,
+            msg: smeRes.data?.msg || smeRes.msg || `${match.name} dispensed via SMEPlug.`,
+            data: smeRes.data
+          };
+        }
+        return {
+          status: false,
+          msg: smeRes.data?.msg || smeRes.msg || 'SMEPlug data dispensing failed.',
+          data: smeRes.data
+        };
+      }
+      if (serviceType === 'airtime') {
+        const smeNetId = SMEPlugClient.resolveSmePlugNetworkId(
+          resolvedNetworkShort || resolvedNetworkName || Number(body.network_id ?? body.network)
+        );
+        const smeRes = await smePlugClient.purchaseAirtime({
+          network_id: smeNetId,
+          phone: cleanPhone,
+          amount: Number(body.amount),
+          customer_reference: txRef
+        });
+        if (smeRes.status) {
+          resolvedProvider = 'smeplug';
+          return {
+            status: true,
+            msg: smeRes.data?.msg || smeRes.msg || 'Airtime dispensed via SMEPlug.',
+            data: smeRes.data
+          };
+        }
+        return {
+          status: false,
+          msg: smeRes.data?.msg || smeRes.msg || 'SMEPlug airtime dispensing failed.',
+          data: smeRes.data
+        };
+      }
+      return null;
+    };
+
+    const tryGladTidingsDispatch = async (): Promise<{ status: boolean; msg: string; data?: any; token?: string }> => {
+      if (serviceType === 'data') {
+        return client.purchaseData({
           network: Number(body.network_id ?? body.network),
           plan: Number(body.plan_id ?? body.plan),
           mobile_number: cleanPhone,
           Ported_number: true
         });
-      } else if (serviceType === 'airtime') {
-        dispatchResult = await client.purchaseAirtime({
+      }
+      if (serviceType === 'airtime') {
+        return client.purchaseAirtime({
           network: Number(body.network_id ?? body.network),
           amount: Number(body.amount),
           mobile_number: cleanPhone,
           Ported_number: true
         });
-      } else if (serviceType === 'electricity') {
-        dispatchResult = await client.rechargeMeter({
+      }
+      if (serviceType === 'electricity') {
+        return client.rechargeMeter({
           disco_name: Number(body.disco_id),
           amount: Number(body.amount),
           meter_number: String(body.meter_number).trim(),
@@ -230,12 +307,34 @@ export async function POST(req: NextRequest) {
           customer_name: body.customer_name || 'Customer',
           customer_address: body.customer_address || 'Customer Address'
         });
+      }
+      return client.subscribeCable({
+        cablename: Number(body.cable_id),
+        cableplan: Number(body.cable_plan_id),
+        smart_card_number: String(body.smart_card_number).trim()
+      });
+    };
+
+    try {
+      if (preferSmePlug && (serviceType === 'data' || serviceType === 'airtime')) {
+        const smeAttempt = await trySmePlugDispatch();
+        if (smeAttempt && smeAttempt.status) {
+          dispatchResult = smeAttempt;
+        } else {
+          dispatchResult = await tryGladTidingsDispatch();
+          if (dispatchResult.status) resolvedProvider = 'gladtidings';
+        }
       } else {
-        dispatchResult = await client.subscribeCable({
-          cablename: Number(body.cable_id),
-          cableplan: Number(body.cable_plan_id),
-          smart_card_number: String(body.smart_card_number).trim()
-        });
+        dispatchResult = await tryGladTidingsDispatch();
+        if (dispatchResult.status) {
+          resolvedProvider = 'gladtidings';
+        } else if (serviceType === 'data' || serviceType === 'airtime') {
+          // Automatic fallback to SMEPlug when GladTidings fails (e.g. insufficient float)
+          const smeFallback = await trySmePlugDispatch();
+          if (smeFallback && smeFallback.status) {
+            dispatchResult = smeFallback;
+          }
+        }
       }
     } catch (dispatchErr: unknown) {
       const errMsg = dispatchErr instanceof Error ? dispatchErr.message : 'Gateway network error';
@@ -273,7 +372,8 @@ export async function POST(req: NextRequest) {
       reference: txRef,
       userId: auth.uid,
       userEmail: auth.email || debit.userEmail || '',
-      smeplugReference: dispatchResult.data?.reference || dispatchResult.data?.ident || `GT_${Date.now()}`,
+      smeplugReference: dispatchResult.data?.reference || dispatchResult.data?.ident || `${String(resolvedProvider) === 'smeplug' ? 'SME' : 'GT'}_${Date.now()}`,
+      provider: resolvedProvider,
       network: resolvedNetworkShort || 'VTU',
       networkName: resolvedNetworkName || resolvedNetworkShort || 'VTU',
       phone: cleanPhone || debit.phoneNumber || '',

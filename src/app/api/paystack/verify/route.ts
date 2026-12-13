@@ -42,6 +42,12 @@ export async function POST(req: NextRequest) {
     }
 
     const amountInNaira = txData.amount / 100;
+    // When Paystack passes transaction fees to the customer (amount > requested_amount),
+    // credit only the actual net requested deposit to the user's wallet (not the Paystack fee surcharge).
+    const requestedAmountInNaira =
+      typeof txData.requested_amount === 'number' && txData.requested_amount > 0 && txData.amount > txData.requested_amount
+        ? Math.round((txData.requested_amount / 100) * 100) / 100
+        : amountInNaira;
     const metadata = txData.metadata || {};
     const channel = txData.channel || 'card';
 
@@ -49,7 +55,7 @@ export async function POST(req: NextRequest) {
     if (metadata.type === 'wallet_funding' && metadata.uid) {
       const creditResult = await creditWalletIdempotently({
         uid: metadata.uid,
-        amount: amountInNaira,
+        amount: requestedAmountInNaira,
         paymentRef: txData.reference,
         customerEmail: txData.customer?.email,
         channel,
@@ -59,11 +65,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         status: true,
         message: creditResult.alreadyCredited
-          ? `Payment of ₦${amountInNaira.toLocaleString()} was already credited to your wallet.`
-          : `Wallet funded successfully with ₦${amountInNaira.toLocaleString()}`,
+          ? `Payment of ₦${requestedAmountInNaira.toLocaleString()} was already credited to your wallet.`
+          : `Wallet funded successfully with ₦${requestedAmountInNaira.toLocaleString()}`,
         data: {
           reference: txData.reference,
-          amount: amountInNaira,
+          amount: requestedAmountInNaira,
           newBalance: creditResult.newBalance,
           channel,
           credited: creditResult.credited,

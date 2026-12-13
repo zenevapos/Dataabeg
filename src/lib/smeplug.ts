@@ -183,6 +183,108 @@ export class SMEPlugClient {
   }
 
   /**
+   * Maps DataAbeg/GladTidings network name or ID to SMEPlug's network_id
+   * (SMEPlug uses 1=MTN, 2=AIRTEL, 3=9MOBILE, 4=GLO; GladTidings uses 1=MTN, 2=GLO, 3=AIRTEL, 6=9MOBILE)
+   */
+  public static resolveSmePlugNetworkId(networkNameOrId: string | number): number {
+    const raw = String(networkNameOrId || '').toUpperCase().trim();
+    if (raw.includes('MTN')) return 1;
+    if (raw.includes('AIRTEL')) return 2;
+    if (raw.includes('9MOBILE') || raw.includes('ETISALAT')) return 3;
+    if (raw.includes('GLO')) return 4;
+    const num = Number(networkNameOrId);
+    if (num === 1) return 1; // MTN
+    if (num === 3) return 2; // GladTidings Airtel (3) -> SMEPlug Airtel (2)
+    if (num === 6) return 3; // GladTidings 9mobile (6) -> SMEPlug 9mobile (3)
+    if (num === 2) return 4; // GladTidings Glo (2) -> SMEPlug Glo (4)
+    return 1;
+  }
+
+  /**
+   * Finds the best matching active SMEPlug data plan for a given network, data size, validity, and max selling price
+   * so DataAbeg can seamlessly switch/fallback to SMEPlug without losing money on a plan mismatch.
+   */
+  async findMatchingPlan(params: {
+    networkName: string;
+    size: string;
+    validity?: string;
+    maxCostPrice: number;
+  }): Promise<{ networkId: number; planId: number; name: string; costPrice: number } | null> {
+    if (!this.isConfigured()) return null;
+
+    const smeNetId = SMEPlugClient.resolveSmePlugNetworkId(params.networkName);
+    const targetSizeMB = (() => {
+      const s = String(params.size || '').toUpperCase().replace(/\s+/g, '');
+      const gb = s.match(/([\d.]+)GB/);
+      if (gb) return Math.round(parseFloat(gb[1]) * 1024);
+      const mb = s.match(/([\d.]+)MB/);
+      if (mb) return Math.round(parseFloat(mb[1]));
+      return 0;
+    })();
+
+    if (!targetSizeMB) return null;
+
+    try {
+      const res = await fetch(`${SMEPLUG_BASE_URL}/data/plans`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${this.apiKey.trim()}`,
+          'Content-Type': 'application/json'
+        },
+        cache: 'no-store'
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      const rawArr: any[] = Array.isArray(json?.data?.[String(smeNetId)])
+        ? json.data[String(smeNetId)]
+        : [];
+
+      const wantsWeekly = /7\s*day|week/i.test(params.validity || '');
+      const wantsMonthly = /30\s*day|month/i.test(params.validity || '');
+      const wantsDaily = /1\s*day|2\s*day|daily/i.test(params.validity || '');
+
+      const candidates = rawArr
+        .map((item) => {
+          const price = Number(item.price);
+          const name = String(item.name || item.plan_name || '').trim();
+          const planId = Number(item.id || item.plan_id);
+          if (!planId || !Number.isFinite(price) || price <= 0 || price > params.maxCostPrice) {
+            return null;
+          }
+          // Skip social-only / night-only / broadband-only bundles
+          if (/social|facebook|whatsapp|tiktok|youtube|night|ayoba|broadband/i.test(name)) {
+            return null;
+          }
+          const m = name.toUpperCase().replace(/\s+/g, '').match(/([\d.]+)(GB|MB)/);
+          if (!m) return null;
+          const mb = m[2] === 'GB' ? Math.round(parseFloat(m[1]) * 1024) : Math.round(parseFloat(m[1]));
+          if (Math.abs(mb - targetSizeMB) > Math.max(64, targetSizeMB * 0.08)) return null;
+
+          let score = 0;
+          if (/awoof/i.test(name)) score += 3;
+          if (/share|sme/i.test(name)) score += 2;
+          if (wantsMonthly && /month|30\s*day/i.test(name)) score += 5;
+          if (wantsWeekly && /week|7\s*day/i.test(name)) score += 5;
+          if (wantsDaily && /1\s*day|2\s*day|daily/i.test(name)) score += 4;
+          return { networkId: smeNetId, planId, name, costPrice: Math.round(price), score };
+        })
+        .filter((x): x is { networkId: number; planId: number; name: string; costPrice: number; score: number } => Boolean(x));
+
+      if (candidates.length === 0) return null;
+      candidates.sort((a, b) => b.score - a.score || a.costPrice - b.costPrice);
+      const best = candidates[0];
+      return {
+        networkId: best.networkId,
+        planId: best.planId,
+        name: best.name,
+        costPrice: best.costPrice
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Dispatches data purchase to SMEPlug API
    */
   async purchaseData(payload: SMEPlugPurchasePayload): Promise<SMEPlugPurchaseResponse> {

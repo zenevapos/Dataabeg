@@ -22,6 +22,8 @@ export interface PaystackVerifyResponse {
     status: string; // 'success' | 'failed' | 'abandoned'
     reference: string;
     amount: number; // in kobo (e.g. 100000 = ₦1,000)
+    requested_amount?: number; // original requested amount in kobo before customer-borne fees
+    fees?: number; // Paystack fee in kobo
     message?: string;
     gateway_response?: string;
     paid_at?: string;

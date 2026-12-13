@@ -5,16 +5,18 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { ADMIN_EMAIL, isAuthorizedAdmin } from '@/lib/firebase';
-import { Zap, ArrowLeft, Mail, Lock, ShieldCheck, AlertCircle } from 'lucide-react';
+import { Zap, ArrowLeft, Mail, Lock, ShieldCheck, AlertCircle, CheckCircle2 } from 'lucide-react';
 
 export default function LoginPage() {
   const router = useRouter();
-  const { user, signInWithGoogle, signInWithEmail, loading: authLoading } = useAuth();
+  const { user, signInWithGoogle, signInWithEmail, resetPassword, loading: authLoading } = useAuth();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSendingReset, setIsSendingReset] = useState(false);
 
   useEffect(() => {
     if (user) {
@@ -47,6 +49,7 @@ export default function LoginPage() {
   const handleEmailLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+    setInfoMsg('');
     setIsSubmitting(true);
     try {
       const loggedIn = await signInWithEmail(email.trim(), password);
@@ -56,9 +59,37 @@ export default function LoginPage() {
         router.push('/dashboard');
       }
     } catch (err: any) {
-      setErrorMsg(err.message || 'Invalid email or password.');
+      const code = err?.code || '';
+      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+        setErrorMsg(
+          'Invalid email or password. If you originally signed up with Google (or forgot your password), click "Continue with Google" or tap "Forgot / Set Password?" below.'
+        );
+      } else {
+        setErrorMsg(err.message || 'Invalid email or password.');
+      }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setErrorMsg('');
+    setInfoMsg('');
+    const targetEmail = email.trim();
+    if (!targetEmail || !targetEmail.includes('@')) {
+      setErrorMsg('Enter your email address in the Email box first, then click "Forgot / Set Password?".');
+      return;
+    }
+    setIsSendingReset(true);
+    try {
+      await resetPassword(targetEmail);
+      setInfoMsg(
+        `Password link sent to ${targetEmail}! Check your Inbox (or Spam) to set a new password — this also works if you originally signed up with Google.`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not send password reset email. Please check your email address.');
+    } finally {
+      setIsSendingReset(false);
     }
   };
 
@@ -139,9 +170,19 @@ export default function LoginPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                Password
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  Password
+                </label>
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  disabled={isSendingReset}
+                  className="text-[11px] font-bold text-[#1E40AF] hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  {isSendingReset ? 'Sending link...' : 'Forgot / Set Password?'}
+                </button>
+              </div>
               <div className="relative">
                 <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                 <input
@@ -154,6 +195,13 @@ export default function LoginPage() {
                 />
               </div>
             </div>
+
+            {infoMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                <span>{infoMsg}</span>
+              </div>
+            )}
 
             {errorMsg && (
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
