@@ -373,12 +373,13 @@ export async function fulfillServicePurchaseIdempotently(params: {
             maxCostPrice: requiredPrice || amountInNaira
           });
           if (matches.length === 0) return null;
-          for (const match of matches.slice(0, 3)) {
+          for (let idx = 0; idx < Math.min(3, matches.length); idx++) {
+            const match = matches[idx];
             const res = await smePlugClient.purchaseData({
               network_id: match.networkId,
               plan_id: match.planId,
               phone: metadata.phone,
-              customer_reference: reference
+              customer_reference: idx === 0 ? reference : `${reference}-R${idx}`
             });
             if (res.status) {
               (processingDoc as Record<string, any>).provider = 'smeplug';
