@@ -234,12 +234,13 @@ export async function POST(req: NextRequest) {
         if (matches.length === 0) return null;
 
         let lastFailure: { status: boolean; msg: string; data?: any } | null = null;
-        for (const match of matches.slice(0, 3)) {
+        for (let idx = 0; idx < Math.min(3, matches.length); idx++) {
+          const match = matches[idx];
           const smeRes = await smePlugClient.purchaseData({
             network_id: match.networkId,
             plan_id: match.planId,
             phone: cleanPhone,
-            customer_reference: txRef
+            customer_reference: idx === 0 ? txRef : `${txRef}-R${idx}`
           });
           if (smeRes.status) {
             resolvedProvider = 'smeplug';

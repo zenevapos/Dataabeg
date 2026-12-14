@@ -10,6 +10,8 @@ if sys.platform == "win32":
 
 from playwright.sync_api import sync_playwright
 
+import utils.transport
+import utils.session
 output_dir = os.path.abspath("public")
 
 html_icon = """<!DOCTYPE html>
