@@ -366,31 +366,33 @@ export async function fulfillServicePurchaseIdempotently(params: {
 
         const trySmeData = async () => {
           if (!smePlugClient.isConfigured() || !matchedPlan) return null;
-          const match = await smePlugClient.findMatchingPlan({
+          const matches = await smePlugClient.findMatchingPlans({
             networkName: matchedPlan.networkName,
             size: matchedPlan.size,
             validity: matchedPlan.validity,
             maxCostPrice: requiredPrice || amountInNaira
           });
-          if (!match) return null;
-          const res = await smePlugClient.purchaseData({
-            network_id: match.networkId,
-            plan_id: match.planId,
-            phone: metadata.phone,
-            customer_reference: reference
-          });
-          if (res.status) {
-            (processingDoc as Record<string, any>).provider = 'smeplug';
-            (processingDoc as Record<string, any>).planId = match.planId;
-            (processingDoc as Record<string, any>).costPrice = match.costPrice;
-            (processingDoc as Record<string, any>).grossProfit = Math.round(
-              ((requiredPrice || amountInNaira) - match.costPrice) * 100
-            ) / 100;
-            return {
-              status: true,
-              msg: sanitizeCustomerSuccessMessage(res.data?.msg || res.msg || `${match.name} dispensed successfully.`),
-              data: res.data
-            };
+          if (matches.length === 0) return null;
+          for (const match of matches.slice(0, 3)) {
+            const res = await smePlugClient.purchaseData({
+              network_id: match.networkId,
+              plan_id: match.planId,
+              phone: metadata.phone,
+              customer_reference: reference
+            });
+            if (res.status) {
+              (processingDoc as Record<string, any>).provider = 'smeplug';
+              (processingDoc as Record<string, any>).planId = match.planId;
+              (processingDoc as Record<string, any>).costPrice = match.costPrice;
+              (processingDoc as Record<string, any>).grossProfit = Math.round(
+                ((requiredPrice || amountInNaira) - match.costPrice) * 100
+              ) / 100;
+              return {
+                status: true,
+                msg: sanitizeCustomerSuccessMessage(res.data?.msg || res.msg || `${match.name} dispensed successfully.`),
+                data: res.data
+              };
+            }
           }
           return null;
         };

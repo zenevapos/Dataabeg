@@ -201,16 +201,17 @@ export class SMEPlugClient {
   }
 
   /**
-   * Finds the best matching active SMEPlug data plan for a given network, data size, validity, and max selling price
-   * so DataAbeg can seamlessly switch/fallback to SMEPlug without losing money on a plan mismatch.
+   * Finds all matching active SMEPlug data plans for a given network, data size, validity, and max selling price,
+   * prioritizing WALLET-dispense plans first so DataAbeg can seamlessly switch/fallback to SMEPlug
+   * without losing money or getting blocked by a SIM-only plan.
    */
-  async findMatchingPlan(params: {
+  async findMatchingPlans(params: {
     networkName: string;
     size: string;
     validity?: string;
     maxCostPrice: number;
-  }): Promise<{ networkId: number; planId: number; name: string; costPrice: number } | null> {
-    if (!this.isConfigured()) return null;
+  }): Promise<Array<{ networkId: number; planId: number; name: string; costPrice: number; dispenseMethod: string }>> {
+    if (!this.isConfigured()) return [];
 
     const smeNetId = SMEPlugClient.resolveSmePlugNetworkId(params.networkName);
     const targetSizeMB = (() => {
@@ -222,7 +223,7 @@ export class SMEPlugClient {
       return 0;
     })();
 
-    if (!targetSizeMB) return null;
+    if (!targetSizeMB) return [];
 
     try {
       const res = await fetch(`${SMEPLUG_BASE_URL}/data/plans`, {
@@ -233,7 +234,7 @@ export class SMEPlugClient {
         },
         cache: 'no-store'
       });
-      if (!res.ok) return null;
+      if (!res.ok) return [];
       const json = await res.json();
       const rawArr: any[] = Array.isArray(json?.data?.[String(smeNetId)])
         ? json.data[String(smeNetId)]
@@ -248,11 +249,12 @@ export class SMEPlugClient {
           const price = Number(item.price);
           const name = String(item.name || item.plan_name || '').trim();
           const planId = Number(item.id || item.plan_id);
+          const dispenseMethod = String(item.dispense_method || '').toUpperCase().trim() || 'UNKNOWN';
           if (!planId || !Number.isFinite(price) || price <= 0 || price > params.maxCostPrice) {
             return null;
           }
           // Skip social-only / night-only / broadband-only bundles
-          if (/social|facebook|whatsapp|tiktok|youtube|night|ayoba|broadband/i.test(name)) {
+          if (/social|soclai|facebook|whatsapp|tiktok|youtube|night|ayoba|broadband|fibrex/i.test(name)) {
             return null;
           }
           const m = name.toUpperCase().replace(/\s+/g, '').match(/([\d.]+)(GB|MB)/);
@@ -261,27 +263,52 @@ export class SMEPlugClient {
           if (Math.abs(mb - targetSizeMB) > Math.max(64, targetSizeMB * 0.08)) return null;
 
           let score = 0;
+          if (dispenseMethod === 'WALLET') score += 20;
           if (/awoof/i.test(name)) score += 3;
           if (/share|sme/i.test(name)) score += 2;
           if (wantsMonthly && /month|30\s*day/i.test(name)) score += 5;
           if (wantsWeekly && /week|7\s*day/i.test(name)) score += 5;
           if (wantsDaily && /1\s*day|2\s*day|daily/i.test(name)) score += 4;
-          return { networkId: smeNetId, planId, name, costPrice: Math.round(price), score };
+          return { networkId: smeNetId, planId, name, costPrice: Math.round(price), dispenseMethod, score };
         })
-        .filter((x): x is { networkId: number; planId: number; name: string; costPrice: number; score: number } => Boolean(x));
+        .filter(
+          (
+            x
+          ): x is {
+            networkId: number;
+            planId: number;
+            name: string;
+            costPrice: number;
+            dispenseMethod: string;
+            score: number;
+          } => Boolean(x)
+        );
 
-      if (candidates.length === 0) return null;
+      if (candidates.length === 0) return [];
       candidates.sort((a, b) => b.score - a.score || a.costPrice - b.costPrice);
-      const best = candidates[0];
-      return {
-        networkId: best.networkId,
-        planId: best.planId,
-        name: best.name,
-        costPrice: best.costPrice
-      };
+      return candidates.map(({ networkId, planId, name, costPrice, dispenseMethod }) => ({
+        networkId,
+        planId,
+        name,
+        costPrice,
+        dispenseMethod
+      }));
     } catch {
-      return null;
+      return [];
     }
+  }
+
+  /**
+   * Finds the single best matching active SMEPlug data plan.
+   */
+  async findMatchingPlan(params: {
+    networkName: string;
+    size: string;
+    validity?: string;
+    maxCostPrice: number;
+  }): Promise<{ networkId: number; planId: number; name: string; costPrice: number } | null> {
+    const matches = await this.findMatchingPlans(params);
+    return matches[0] || null;
   }
 
   /**

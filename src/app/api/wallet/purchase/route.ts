@@ -225,34 +225,39 @@ export async function POST(req: NextRequest) {
     const trySmePlugDispatch = async (): Promise<{ status: boolean; msg: string; data?: any } | null> => {
       if (!smePlugClient.isConfigured()) return null;
       if (serviceType === 'data') {
-        const match = await smePlugClient.findMatchingPlan({
+        const matches = await smePlugClient.findMatchingPlans({
           networkName: resolvedNetworkShort || resolvedNetworkName || String(body.network_id ?? body.network),
           size: resolvedPlanSize,
           validity: resolvedPlanValidity,
           maxCostPrice: chargeAmount
         });
-        if (!match) return null;
-        const smeRes = await smePlugClient.purchaseData({
-          network_id: match.networkId,
-          plan_id: match.planId,
-          phone: cleanPhone,
-          customer_reference: txRef
-        });
-        if (smeRes.status) {
-          resolvedProvider = 'smeplug';
-          resolvedPlanId = match.planId;
-          resolvedCostPrice = match.costPrice;
-          return {
-            status: true,
-            msg: sanitizeCustomerSuccessMessage(smeRes.data?.msg || smeRes.msg || `${match.name} dispensed successfully.`),
+        if (matches.length === 0) return null;
+
+        let lastFailure: { status: boolean; msg: string; data?: any } | null = null;
+        for (const match of matches.slice(0, 3)) {
+          const smeRes = await smePlugClient.purchaseData({
+            network_id: match.networkId,
+            plan_id: match.planId,
+            phone: cleanPhone,
+            customer_reference: txRef
+          });
+          if (smeRes.status) {
+            resolvedProvider = 'smeplug';
+            resolvedPlanId = match.planId;
+            resolvedCostPrice = match.costPrice;
+            return {
+              status: true,
+              msg: sanitizeCustomerSuccessMessage(smeRes.data?.msg || smeRes.msg || `${match.name} dispensed successfully.`),
+              data: smeRes.data
+            };
+          }
+          lastFailure = {
+            status: false,
+            msg: smeRes.data?.msg || smeRes.msg || 'SMEPlug data dispensing failed.',
             data: smeRes.data
           };
         }
-        return {
-          status: false,
-          msg: smeRes.data?.msg || smeRes.msg || 'SMEPlug data dispensing failed.',
-          data: smeRes.data
-        };
+        return lastFailure;
       }
       if (serviceType === 'airtime') {
         const smeNetId = SMEPlugClient.resolveSmePlugNetworkId(

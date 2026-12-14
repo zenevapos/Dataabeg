@@ -160,6 +160,7 @@ export default function AdminSalamPage() {
   // Live Gateway Balances
   const [gladtidingsBalance, setGladtidingsBalance] = useState<number | null>(null);
   const [smeplugBalance, setSmeplugBalance] = useState<number | null>(null);
+  const [smeplugDispenseMode, setSmeplugDispenseMode] = useState<string | null>(null);
   const [isCheckingBalance, setIsCheckingBalance] = useState(false);
   const [balanceError, setBalanceError] = useState<string | null>(null);
 
@@ -946,14 +947,21 @@ export default function AdminSalamPage() {
         );
       }
 
-      // 2. Check SMEPlug Balance if key exists
-      if (activeSettings.smeplugApiKey) {
-        const smeRes = await fetch(`/api/smeplug/balance?customKey=${encodeURIComponent(activeSettings.smeplugApiKey)}`);
+      // 2. Check SMEPlug Balance (works with Vercel SMEPLUG_SECRET_KEY or customKey)
+      try {
+        const smeUrl = activeSettings.smeplugApiKey
+          ? `/api/smeplug/balance?customKey=${encodeURIComponent(activeSettings.smeplugApiKey)}`
+          : '/api/smeplug/balance';
+        const smeRes = await fetch(smeUrl, { cache: 'no-store' });
         const smeData = await smeRes.json();
-        if (smeRes.ok && smeData.balance !== undefined) {
+        if (smeRes.ok && smeData.configured && smeData.balance !== null && smeData.balance !== undefined) {
           setSmeplugBalance(Number(smeData.balance));
+          setSmeplugDispenseMode(smeData.dispenseMode || null);
+        } else {
+          setSmeplugBalance(null);
+          setSmeplugDispenseMode(smeData.dispenseMode || 'UNCONFIGURED');
         }
-      }
+      } catch {}
     } catch {
       setBalanceError('Connection warning: Carrier balance check timed out');
     } finally {
@@ -2306,6 +2314,12 @@ export default function AdminSalamPage() {
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
                 <span>GladTidings 5-Sec Dispenser</span>
               </p>
+              {smeplugBalance !== null && (
+                <p className={`text-[10px] font-semibold mt-0.5 truncate ${smeplugDispenseMode === 'SIM' ? 'text-amber-600' : 'text-indigo-600'}`}>
+                  SMEPlug: {formatCurrency(smeplugBalance)}
+                  {smeplugDispenseMode === 'SIM' ? ' • Switch to Wallet Mode' : smeplugDispenseMode === 'WALLET' ? ' • Wallet Ready' : ''}
+                </p>
+              )}
             </div>
           </div>
 
