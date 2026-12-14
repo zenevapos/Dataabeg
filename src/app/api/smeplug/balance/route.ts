@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
     const balanceNum =
       typeof result.data?.balance === 'number'
         ? result.data.balance
-        : Number(result.data?.balance) || 0;
+        : Number(String(result.data?.balance ?? '0').replace(/,/g, '')) || 0;
 
     // Also inspect live MTN dispense_method so admin can see if SMEPlug is in SIM vs WALLET mode
     let dispenseMode: 'WALLET' | 'SIM' | 'MIXED' | 'UNKNOWN' = 'UNKNOWN';
