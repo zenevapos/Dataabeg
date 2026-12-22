@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyUserRequest } from '@/lib/adminAuth';
 import { adminAtomicWalletDelta, adminGetDoc, adminPatchDoc } from '@/lib/firebaseAdmin';
-import { GladTidingsClient } from '@/lib/gladtidings';
+import { GladTidingsClient, isGladTidingsPlanUnavailableError } from '@/lib/gladtidings';
 import { SMEPlugClient } from '@/lib/smeplug';
 import { CURATED_DATA_PLANS } from '@/lib/constants';
 import { sanitizeCustomerSuccessMessage, sanitizeGatewayError } from '@/lib/errorSanitizer';
@@ -49,6 +49,7 @@ export async function POST(req: NextRequest) {
     let resolvedPlanName = '';
     let resolvedPlanSize = '';
     let resolvedPlanValidity = '';
+    let resolvedPlanCategory = '';
     let resolvedPlanId: number | string | undefined;
     let resolvedCostPrice: number | undefined;
     let resolvedProvider: 'gladtidings' | 'smeplug' = 'gladtidings';
@@ -117,6 +118,7 @@ export async function POST(req: NextRequest) {
       resolvedPlanName = curatedPlan.name;
       resolvedPlanSize = curatedPlan.size;
       resolvedPlanValidity = curatedPlan.validity || '';
+      resolvedPlanCategory = curatedPlan.category || '';
       resolvedNetworkShort = resolvedNetworkShort || curatedPlan.networkName;
       resolvedNetworkName = resolvedNetworkName || curatedPlan.networkName;
     } else if (serviceType === 'airtime') {
@@ -289,12 +291,55 @@ export async function POST(req: NextRequest) {
 
     const tryGladTidingsDispatch = async (): Promise<{ status: boolean; msg: string; data?: any; token?: string }> => {
       if (serviceType === 'data') {
-        return client.purchaseData({
-          network: Number(body.network_id ?? body.network),
-          plan: Number(body.plan_id ?? body.plan),
+        const netId = Number(body.network_id ?? body.network);
+        const primaryPlanId = Number(body.plan_id ?? body.plan);
+        const firstRes = await client.purchaseData({
+          network: netId,
+          plan: primaryPlanId,
           mobile_number: cleanPhone,
           Ported_number: true
         });
+        if (firstRes.status || !isGladTidingsPlanUnavailableError(firstRes.msg)) {
+          return firstRes;
+        }
+
+        // GladTidings explicitly rejected this specific plan ID as unavailable/disabled before dispensing.
+        // Automatically try sibling GladTidings plans with the exact same network, size, compatible validity, and cost <= sellingPrice.
+        const fallbacks = await client.findFallbackPlans({
+          networkId: netId,
+          size: resolvedPlanSize,
+          validity: resolvedPlanValidity,
+          maxCostPrice: chargeAmount,
+          excludePlanId: primaryPlanId,
+          preferredPlanType: resolvedPlanCategory
+        });
+
+        let lastRes = firstRes;
+        for (const alt of fallbacks.slice(0, 5)) {
+          console.log('[GladTidings Plan Auto-Fallback]', {
+            txRef,
+            failedPlanId: primaryPlanId,
+            tryingPlanId: alt.planId,
+            type: alt.planType,
+            cost: alt.apiPrice
+          });
+          const altRes = await client.purchaseData({
+            network: netId,
+            plan: alt.planId,
+            mobile_number: cleanPhone,
+            Ported_number: true
+          });
+          if (altRes.status) {
+            resolvedPlanId = alt.planId;
+            resolvedCostPrice = alt.apiPrice;
+            return altRes;
+          }
+          lastRes = altRes;
+          if (!isGladTidingsPlanUnavailableError(altRes.msg)) {
+            break;
+          }
+        }
+        return lastRes;
       }
       if (serviceType === 'airtime') {
         return client.purchaseAirtime({

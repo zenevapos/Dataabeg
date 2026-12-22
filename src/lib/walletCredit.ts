@@ -2,7 +2,7 @@ import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db, firebaseConfig } from './firebase';
 import { adminGetDoc, adminPatchDoc, isFirebaseAdminConfigured } from './firebaseAdmin';
 import { saveOrderToFirestore } from './firebaseDb';
-import { GladTidingsClient } from './gladtidings';
+import { GladTidingsClient, isGladTidingsPlanUnavailableError } from './gladtidings';
 import { SMEPlugClient } from './smeplug';
 import { CURATED_DATA_PLANS } from './constants';
 import { sanitizeCustomerSuccessMessage, sanitizeGatewayError } from './errorSanitizer';
@@ -398,25 +398,57 @@ export async function fulfillServicePurchaseIdempotently(params: {
           return null;
         };
 
+        const tryGladTidingsData = async () => {
+          const netId = Number(metadata.networkId);
+          const primaryPlanId = Number(metadata.planId);
+          const firstRes = await gladtidings.purchaseData({
+            network: netId,
+            plan: primaryPlanId,
+            mobile_number: metadata.phone,
+            Ported_number: true
+          });
+          if (firstRes.status || !isGladTidingsPlanUnavailableError(firstRes.msg) || !matchedPlan) {
+            return firstRes;
+          }
+          const fallbacks = await gladtidings.findFallbackPlans({
+            networkId: netId,
+            size: matchedPlan.size,
+            validity: matchedPlan.validity,
+            maxCostPrice: requiredPrice || amountInNaira,
+            excludePlanId: primaryPlanId,
+            preferredPlanType: matchedPlan.category
+          });
+          let lastRes = firstRes;
+          for (const alt of fallbacks.slice(0, 5)) {
+            const altRes = await gladtidings.purchaseData({
+              network: netId,
+              plan: alt.planId,
+              mobile_number: metadata.phone,
+              Ported_number: true
+            });
+            if (altRes.status) {
+              (processingDoc as Record<string, any>).provider = 'gladtidings';
+              (processingDoc as Record<string, any>).planId = alt.planId;
+              (processingDoc as Record<string, any>).costPrice = alt.apiPrice;
+              (processingDoc as Record<string, any>).grossProfit =
+                Math.round(((requiredPrice || amountInNaira) - alt.apiPrice) * 100) / 100;
+              return altRes;
+            }
+            lastRes = altRes;
+            if (!isGladTidingsPlanUnavailableError(altRes.msg)) break;
+          }
+          return lastRes;
+        };
+
         if (preferSmePlug) {
           const smeOk = await trySmeData();
           if (smeOk) {
             dispatchResult = smeOk;
           } else {
-            dispatchResult = await gladtidings.purchaseData({
-              network: Number(metadata.networkId),
-              plan: metadata.planId,
-              mobile_number: metadata.phone,
-              Ported_number: true
-            });
+            dispatchResult = await tryGladTidingsData();
           }
         } else {
-          dispatchResult = await gladtidings.purchaseData({
-            network: Number(metadata.networkId),
-            plan: metadata.planId,
-            mobile_number: metadata.phone,
-            Ported_number: true
-          });
+          dispatchResult = await tryGladTidingsData();
           if (!dispatchResult.status) {
             const smeFallback = await trySmeData();
             if (smeFallback) {
@@ -499,9 +531,14 @@ export async function fulfillServicePurchaseIdempotently(params: {
     autoRefundedToWallet
   };
 
+  const pd = processingDoc as Record<string, any>;
   if (useAdmin) {
     await adminPatchDoc('orders', reference, {
       ...orderTx,
+      ...(pd.provider ? { provider: pd.provider } : {}),
+      ...(pd.planId !== undefined ? { planId: pd.planId } : {}),
+      ...(pd.costPrice !== undefined ? { costPrice: pd.costPrice } : {}),
+      ...(pd.grossProfit !== undefined ? { grossProfit: pd.grossProfit } : {}),
       timestamp: nowIso
     });
   } else {
