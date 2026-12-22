@@ -884,4 +884,113 @@ export class GladTidingsClient {
       };
     }
   }
+
+  /**
+   * Finds alternative GladTidings data plan IDs on the same network with the exact same
+   * data size, compatible validity (never downgrading 7-day/30-day to 1-day/2-day), and
+   * wholesale apiPrice <= maxCostPrice so disabled plan IDs fail over seamlessly.
+   */
+  async findFallbackPlans(params: {
+    networkId: number;
+    size: string;
+    validity?: string;
+    maxCostPrice: number;
+    excludePlanId?: number;
+    preferredPlanType?: string;
+  }): Promise<Array<{ planId: number; planType: string; size: string; validity: string; apiPrice: number }>> {
+    const parseSizeMB = (raw: string): number => {
+      const s = String(raw || '').toUpperCase().replace(/\s+/g, '');
+      const gb = s.match(/^([\d.]+)GB$/i) || s.match(/([\d.]+)GB/i);
+      if (gb) return Math.round(parseFloat(gb[1]) * 1024);
+      const mb = s.match(/^([\d.]+)MB$/i) || s.match(/([\d.]+)MB/i);
+      if (mb) return Math.round(parseFloat(mb[1]));
+      return 0;
+    };
+
+    const parseDays = (raw?: string): number => {
+      const s = String(raw || '').toLowerCase();
+      if (/month|30\s*-?\s*day|30d/.test(s)) return 30;
+      if (/2\s*week|14\s*-?\s*day/.test(s)) return 14;
+      if (/week|7\s*-?\s*day|7d/.test(s)) return 7;
+      if (/3\s*-?\s*day/.test(s)) return 3;
+      if (/2\s*-?\s*day/.test(s)) return 2;
+      if (/1\s*-?\s*day|daily|24\s*h/.test(s)) return 1;
+      const m = s.match(/(\d+)\s*-?\s*day/);
+      return m ? Number(m[1]) : 0;
+    };
+
+    const targetMB = parseSizeMB(params.size);
+    if (!targetMB) return [];
+
+    const live = await this.getLiveDataPlans();
+    if (!live.status || live.plans.length === 0) return [];
+
+    const targetDays = parseDays(params.validity);
+    const prefType = String(params.preferredPlanType || '').toUpperCase();
+
+    const candidates = live.plans
+      .filter((p) => {
+        if (p.networkId !== params.networkId) return false;
+        if (params.excludePlanId && p.planId === params.excludePlanId) return false;
+        if (!Number.isFinite(p.apiPrice) || p.apiPrice <= 0 || p.apiPrice > params.maxCostPrice) return false;
+
+        // Exclude special social/night/weekend/voice-only bundles
+        const descriptor = `${p.planType} ${p.size} ${p.validity}`;
+        if (/social|facebook|whatsapp|tiktok|youtube|night|ayoba|broadband|sat-sun|weekend|talkmore|voice/i.test(descriptor)) {
+          return false;
+        }
+
+        // Exact data size match (e.g. 1GB matches 1GB/1.0GB, never 10GB or 500MB)
+        const pMB = parseSizeMB(p.size);
+        if (!pMB || Math.abs(pMB - targetMB) > Math.max(64, targetMB * 0.08)) return false;
+
+        // Never silently downgrade validity (e.g. don't give a 1-day plan for a 7-day or 30-day purchase)
+        const pDays = parseDays(p.validity);
+        if (targetDays >= 28 && pDays > 0 && pDays < 28) return false;
+        if (targetDays >= 7 && pDays > 0 && pDays < 7) return false;
+        if (targetDays >= 2 && pDays > 0 && pDays < 2) return false;
+
+        return true;
+      })
+      .map((p) => {
+        const pDays = parseDays(p.validity);
+        let score = 0;
+        if (targetDays > 0 && pDays === targetDays) score += 10;
+        else if (targetDays > 0 && pDays > targetDays) score += 5;
+        if (prefType && p.planType.includes(prefType)) score += 4;
+        if (p.planType === 'SME' || p.planType === 'DATA SHARE') score += 3;
+        if (p.planType === 'CORPORATE GIFTING') score += 2;
+        return {
+          planId: p.planId,
+          planType: p.planType,
+          size: p.size,
+          validity: p.validity,
+          apiPrice: p.apiPrice,
+          score
+        };
+      })
+      .sort((a, b) => b.score - a.score || a.apiPrice - b.apiPrice);
+
+    return candidates.map(({ planId, planType, size, validity, apiPrice }) => ({
+      planId,
+      planType,
+      size,
+      validity,
+      apiPrice
+    }));
+  }
+}
+
+export function isGladTidingsPlanUnavailableError(msg?: string): boolean {
+  const lower = String(msg || '').toLowerCase();
+  return (
+    lower.includes('not available on this network') ||
+    lower.includes('plan not available') ||
+    lower.includes('plan is not available') ||
+    lower.includes('invalid plan') ||
+    lower.includes('plan does not exist') ||
+    lower.includes('currently unavailable') ||
+    lower.includes('plan disabled') ||
+    lower.includes('plan is disabled')
+  );
 }
