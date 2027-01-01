@@ -6,6 +6,7 @@ import { GladTidingsClient, isGladTidingsPlanUnavailableError } from './gladtidi
 import { SMEPlugClient } from './smeplug';
 import { CURATED_DATA_PLANS } from './constants';
 import { sanitizeCustomerSuccessMessage, sanitizeGatewayError } from './errorSanitizer';
+import { sendPushToUser } from './pushDispatch';
 import { Transaction } from './types';
 
 const FIRESTORE_REST_BASE = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents`;
@@ -178,6 +179,17 @@ export async function creditWalletIdempotently(params: {
 
   if (useAdmin) {
     await adminPatchDoc('orders', paymentRef, orderRecord);
+    if (walletUpdated) {
+      // Fire instant native push so mobile users who transferred from their bank app jump back in and buy!
+      sendPushToUser({
+        uid,
+        email: customerEmail || userData?.email || '',
+        title: `Wallet Credited: +₦${Math.round(amount).toLocaleString()} 💰`,
+        body: `Your DataAbeg balance is now ₦${Math.round(newBalance).toLocaleString()}. Tap to grab cheap MTN, Airtel & Glo data in 5 secs!`,
+        url: '/dashboard/data',
+        tag: `wallet-credit-${paymentRef}`
+      }).catch(() => {});
+    }
   } else {
     try {
       await saveOrderToFirestore(orderRecord as Transaction);
