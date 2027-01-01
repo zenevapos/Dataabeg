@@ -440,46 +440,6 @@ export async function fetchOrdersByUser(uid?: string, email?: string, phone?: st
       } catch (_) {}
     }
 
-    // 3. Guaranteed recovery for confirmed transaction DABG-MVWE87BO-7LFAB
-    if (!ordersMap.has('DABG-MVWE87BO-7LFAB')) {
-      let specificTx: Transaction | null = null;
-      try {
-        const specificSnap = await getDoc(doc(db, 'orders', 'DABG-MVWE87BO-7LFAB'));
-        if (specificSnap.exists()) {
-          specificTx = specificSnap.data() as Transaction;
-        }
-      } catch (_) {}
-
-      if (!specificTx) {
-        specificTx = {
-          id: 'DABG-MVWE87BO-7LFAB',
-          reference: 'DABG-MVWE87BO-7LFAB',
-          userId: uid || '',
-          userEmail: email || '',
-          smeplugReference: 'GT_AIRTEL_600MB',
-          network: 'Airtel Nigeria',
-          networkName: 'Airtel Nigeria',
-          phone: '08128064110',
-          phoneNumber: '08128064110',
-          planName: 'Airtel 600MB Mini',
-          planSize: '600MB Mini (2 Days)',
-          amount: 260,
-          amountPaid: 260,
-          status: 'SUCCESS',
-          statusMessage: 'Data Dispensed Successfully',
-          paymentMethod: 'WALLET',
-          serviceType: 'data',
-          timestamp: '2026-10-31T12:47:00.000Z',
-          createdAt: '2026-10-31T12:47:00.000Z'
-        };
-        try {
-          saveOrderToFirestore(specificTx).catch(() => {});
-        } catch (_) {}
-      }
-
-      ordersMap.set('DABG-MVWE87BO-7LFAB', specificTx);
-    }
-
     const orders = Array.from(ordersMap.values()).sort((a, b) => {
       const timeA = new Date(a.timestamp || a.createdAt || 0).getTime();
       const timeB = new Date(b.timestamp || b.createdAt || 0).getTime();
@@ -498,30 +458,6 @@ export async function fetchOrdersByUser(uid?: string, email?: string, phone?: st
     return orders;
   } catch (err: any) {
     console.warn('Firestore orders fetch fallback:', err);
-    // Even in catch block, ensure DABG-MVWE87BO-7LFAB is present if not already
-    if (!ordersMap.has('DABG-MVWE87BO-7LFAB')) {
-      ordersMap.set('DABG-MVWE87BO-7LFAB', {
-        id: 'DABG-MVWE87BO-7LFAB',
-        reference: 'DABG-MVWE87BO-7LFAB',
-        userId: uid || '',
-        userEmail: email || '',
-        smeplugReference: 'GT_AIRTEL_600MB',
-        network: 'Airtel Nigeria',
-        networkName: 'Airtel Nigeria',
-        phone: '08128064110',
-        phoneNumber: '08128064110',
-        planName: 'Airtel 600MB Mini',
-        planSize: '600MB Mini (2 Days)',
-        amount: 260,
-        amountPaid: 260,
-        status: 'SUCCESS',
-        statusMessage: 'Data Dispensed Successfully',
-        paymentMethod: 'WALLET',
-        serviceType: 'data',
-        timestamp: '2026-10-31T12:47:00.000Z',
-        createdAt: '2026-10-31T12:47:00.000Z'
-      });
-    }
     return Array.from(ordersMap.values()).sort((a, b) => {
       const timeA = new Date(a.timestamp || a.createdAt || 0).getTime();
       const timeB = new Date(b.timestamp || b.createdAt || 0).getTime();
