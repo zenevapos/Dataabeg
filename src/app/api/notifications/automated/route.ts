@@ -6,12 +6,50 @@ import {
   adminPatchDoc
 } from '@/lib/firebaseAdmin';
 import { CURATED_DATA_PLANS } from '@/lib/constants';
-import { applyCustomPlanPrices } from '@/lib/pricing';
+import { DataPlan } from '@/lib/types';
 import {
   dispatchPushBatch,
   extractTargetFromSub,
   PushTarget
 } from '@/lib/pushDispatch';
+
+function resolveLivePlansServer(
+  plans: DataPlan[],
+  customPrices?: Record<string, number> | null,
+  customCostPrices?: Record<string, number> | null,
+  customPlans?: DataPlan[] | null,
+  disabledPlanIds?: string[] | null
+): DataPlan[] {
+  const merged: DataPlan[] = [...plans];
+  const existingIds = new Set(merged.map((p) => String(p.id)));
+  if (Array.isArray(customPlans)) {
+    for (const cp of customPlans) {
+      if (cp && cp.id && !existingIds.has(String(cp.id))) {
+        merged.push(cp);
+        existingIds.add(String(cp.id));
+      }
+    }
+  }
+
+  const disabledSet = new Set(Array.isArray(disabledPlanIds) ? disabledPlanIds.map(String) : []);
+  const visible = merged.filter((p) => !disabledSet.has(String(p.id)));
+  if (!customPrices && !customCostPrices) return visible;
+
+  return visible.map((plan) => {
+    const key = String(plan.id);
+    const overrideSell = customPrices?.[key];
+    const overrideCost = customCostPrices?.[key];
+    const sellingPrice =
+      typeof overrideSell === 'number' && Number.isFinite(overrideSell) && overrideSell > 0
+        ? Math.round(overrideSell)
+        : plan.sellingPrice;
+    const costPrice =
+      typeof overrideCost === 'number' && Number.isFinite(overrideCost) && overrideCost > 0
+        ? Math.round(overrideCost)
+        : plan.costPrice;
+    return { ...plan, sellingPrice, costPrice };
+  });
+}
 
 function getWatDateKey(date = new Date()): string {
   // Africa/Lagos is UTC+1 year-round (no DST)
@@ -58,7 +96,7 @@ async function runAutomatedPushEngine(options: {
   }
 
   // Load live admin-edited data plans so every notification uses 100% accurate live pricing
-  const livePlans = applyCustomPlanPrices(
+  const livePlans = resolveLivePlansServer(
     CURATED_DATA_PLANS,
     settings.customPrices,
     settings.customCostPrices,
